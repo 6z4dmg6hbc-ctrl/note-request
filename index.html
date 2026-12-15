@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Build a plain-text request for your AI note-taking assistant. Works offline. Nothing is sent until you share it.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Note Request">
+  <title>Note Taker Request</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+  <link rel="icon" href="./icons/favicon-32.png" type="image/png" sizes="32x32">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app">
+    <header class="masthead">
+      <img class="mark" src="./icons/icon-192.png" alt="" width="40" height="40">
+      <div>
+        <h1>Note Taker Request</h1>
+        <p class="lede">Build the request, then share it with your assistant along with the file.</p>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <form id="form" class="form-scroll" autocomplete="off" novalidate>
+        <fieldset class="section">
+          <legend>Input</legend>
+          <div class="card">
+            <label class="field">
+              <span>Source file name or link</span>
+              <input type="text" name="source" placeholder="Leave blank if you attach the file" enterkeyhint="done">
+            </label>
+            <div class="field">
+              <span id="file-label">File</span>
+              <div class="file-controls">
+                <label class="file-picker">
+                  <input id="file" type="file" aria-labelledby="file-label">
+                  <span>Choose file</span>
+                </label>
+                <button type="button" id="clear-file" hidden>Remove</button>
+              </div>
+              <p id="file-name" class="hint">No file selected. Included only when you Share.</p>
+            </div>
+            <label class="field">
+              <span>Type</span>
+              <select name="type">
+                <option selected>Auto-detect</option>
+                <option>Audio</option>
+                <option>Video</option>
+                <option>Text</option>
+                <option>PDF</option>
+                <option>Image</option>
+                <option>Handwritten</option>
+                <option>Email</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Date recorded</span>
+              <input type="date" name="dateRecorded">
+            </label>
+            <label class="field">
+              <span>Language</span>
+              <select name="language">
+                <option selected>Auto-detect</option>
+                <option>English</option>
+                <option>Russian</option>
+                <option>Mixed English and Russian</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Speakers</span>
+              <input type="text" name="speakers" placeholder="Names, separated by commas" enterkeyhint="done">
+            </label>
+            <label class="field">
+              <span>Context</span>
+              <textarea name="context" rows="3" placeholder="What this recording is about"></textarea>
+            </label>
+          </div>
+        </fieldset>
+
+        <fieldset class="section">
+          <legend>Processing</legend>
+          <div class="card">
+            <label class="field">
+              <span>Transcript</span>
+              <select name="transcript">
+                <option selected>Clean</option>
+                <option>Verbatim</option>
+                <option>None</option>
+              </select>
+            </label>
+            <label class="row">
+              <span>Speaker labels</span>
+              <input class="switch" type="checkbox" name="speakerLabels" checked>
+            </label>
+            <label class="field">
+              <span>Timestamps</span>
+              <select name="timestamps">
+                <option selected>None</option>
+                <option>Every speaker turn</option>
+                <option>Every 5 minutes</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Summary style</span>
+              <select name="summaryStyle">
+                <option selected>Bullets</option>
+                <option>Narrative</option>
+                <option>By topic</option>
+                <option>Executive (3 to 5 lines)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Summary length</span>
+              <select name="summaryLength">
+                <option selected>Short</option>
+                <option>Medium</option>
+                <option>Detailed</option>
+              </select>
+            </label>
+            <div class="row group-label"><span>Extract</span></div>
+            <label class="row sub">
+              <span>Action items</span>
+              <input class="switch" type="checkbox" name="extractActionItems" checked>
+            </label>
+            <label class="row sub">
+              <span>Decisions</span>
+              <input class="switch" type="checkbox" name="extractDecisions" checked>
+            </label>
+            <label class="row sub">
+              <span>Open questions</span>
+              <input class="switch" type="checkbox" name="extractOpenQuestions" checked>
+            </label>
+            <label class="row sub">
+              <span>Key dates</span>
+              <input class="switch" type="checkbox" name="extractKeyDates" checked>
+            </label>
+            <label class="row sub">
+              <span>People mentioned</span>
+              <input class="switch" type="checkbox" name="extractPeople" checked>
+            </label>
+            <label class="row">
+              <span>Priority on action items</span>
+              <input class="switch" type="checkbox" name="priorityOnActionItems">
+            </label>
+            <label class="field">
+              <span>Translate to</span>
+              <select name="translateTo">
+                <option selected>None</option>
+                <option>English</option>
+                <option>Russian</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Tags</span>
+              <input type="text" name="tags" placeholder="topic, meeting, project" enterkeyhint="done">
+            </label>
+            <label class="field">
+              <span>Anything to skip or keep private</span>
+              <textarea name="skipOrPrivate" rows="3" placeholder="Names, topics, or details to leave out"></textarea>
+            </label>
+          </div>
+        </fieldset>
+
+        <fieldset class="section">
+          <legend>Output</legend>
+          <div class="card">
+            <label class="field">
+              <span>Format</span>
+              <select name="format">
+                <option selected>Apple Note</option>
+                <option>Word (.docx)</option>
+                <option>PDF</option>
+                <option>Markdown</option>
+                <option>Plain text</option>
+                <option>Google Doc</option>
+              </select>
+            </label>
+            <div id="apple-folder-field">
+              <label class="field">
+                <span>Apple Notes folder</span>
+                <input type="text" name="appleNotesFolder" value="Note Taker" enterkeyhint="done">
+              </label>
+            </div>
+            <label class="field">
+              <span>File name</span>
+              <input type="text" name="fileName" placeholder="YYYY-MM-DD - Topic" enterkeyhint="done">
+            </label>
+            <label class="row">
+              <span>Attach full transcript</span>
+              <input class="switch" type="checkbox" name="attachFullTranscript">
+            </label>
+            <label class="field">
+              <span>Deliver to</span>
+              <select name="deliverTo">
+                <option selected>This chat</option>
+                <option>Google Drive</option>
+                <option>Email to me</option>
+              </select>
+            </label>
+          </div>
+        </fieldset>
+
+        <fieldset class="section">
+          <legend>Follow-up</legend>
+          <p class="caption" id="follow-caption">Note Taker always asks before doing any of these</p>
+          <div class="card">
+            <label class="row">
+              <span>Draft emails to attendees</span>
+              <input class="switch" type="checkbox" name="draftEmails">
+            </label>
+            <label class="row">
+              <span>Add deadlines to calendar or reminders</span>
+              <input class="switch" type="checkbox" name="addDeadlines">
+            </label>
+            <label class="row">
+              <span>Save to memory for later search</span>
+              <input class="switch" type="checkbox" name="saveToMemory" checked>
+            </label>
+          </div>
+        </fieldset>
+
+        <p class="footnote">Add to Home Screen in Safari to open this with no network. Your choices stay on this device.</p>
+      </form>
+
+      <aside class="dock" aria-labelledby="preview-heading">
+        <h2 id="preview-heading">Request</h2>
+        <pre id="preview"></pre>
+        <p id="status" class="status" role="status"></p>
+        <div class="action-row">
+          <button type="button" class="primary" id="share">Share</button>
+          <button type="button" class="secondary" id="copy">Copy</button>
+        </div>
+        <button type="button" class="quiet" id="reset">Reset to defaults</button>
+      </aside>
+    </div>
+  </div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

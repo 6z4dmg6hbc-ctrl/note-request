@@ -1,0 +1,9 @@
+{
+  "name": "note-taker-request",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "start": "python3 scripts/serve.py"
+  }
+}
