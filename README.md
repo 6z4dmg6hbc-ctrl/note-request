@@ -1,8 +1,8 @@
 # Note Taker Request
 
-A small Progressive Web App that builds a plain-text request for an AI note-taking assistant. You fill in the form, attach an audio or text file if you have one, then share or copy the request.
+A small Progressive Web App that builds a plain-text request for an AI note-taking assistant. You fill in the form, attach audio or text files if you have them, then tap Process to hand the request to Note Taker through the share sheet. Share and Copy are still there. The request text stays hidden until you tap Show request.
 
-There is no backend, no account, and no analytics. The form does not send anything on its own. The file you pick stays in memory and is included only when you tap Share and the browser allows sharing files. Preferences are stored in `localStorage` on the device. Source, date recorded, speakers, context, and the chosen file start blank every time you open the app.
+There is no backend, no account, no analytics, and no API key. The form does not send anything on its own. Files stay in memory and are included only when you tap Process or Share and the browser allows sharing files. If sharing is not available, Process copies the request and offers an Open Note Taker link. Preferences, including whether the request text is shown, are stored in `localStorage` on the device. Source, date recorded, speakers, context, and the chosen files start blank every time you open the app.
 
 The app is static files. There is no build step. Every page, manifest, icon, and service-worker URL is relative (`./`), so the same files work at the root of a host and under a project path such as `/note-request/`.
 
@@ -47,8 +47,8 @@ The app installs from Safari. Chrome on iOS cannot add this kind of home-screen 
 1. Open the site in Safari.
 2. Tap the Share button.
 3. Tap **Add to Home Screen**.
-4. Confirm the name **Note Request**, then tap Add.
-5. Open **Note Request** from the Home Screen. It should launch without Safari’s address bar.
+4. Confirm the name **Note Request**. If you see **Open as Web App**, leave it on, then tap Add.
+5. Open **Note Request** from the Home Screen icon. It should launch as its own window, without Safari’s address bar.
 
 The same steps work on iPad, in portrait and landscape.
 

@@ -202,3 +202,41 @@ export function persistedSlice(state) {
   for (const key of PERSISTED_KEYS) slice[key] = state[key];
   return slice;
 }
+
+/** Separate from the form preferences so Reset does not forget this. */
+export const SHOW_REQUEST_KEY = "note-taker-request:show-request";
+
+/**
+ * The request panel is hidden until the user has chosen to show it.
+ * @param {unknown} stored
+ */
+export function showRequestPreference(stored) {
+  return stored === true || stored === "1" || stored === "true";
+}
+
+/**
+ * @param {{ title?: string, text?: string, files?: ArrayLike<unknown> }} input
+ */
+export function buildSharePayload(input = {}) {
+  const payload = {
+    title: input.title || "Note Taker Request",
+    text: input.text ?? "",
+  };
+  const files = Array.isArray(input.files) ? input.files.filter(Boolean) : [];
+  if (files.length) payload.files = files;
+  return payload;
+}
+
+/**
+ * Keep files only when canShare accepts `{ files }`. Otherwise share the text.
+ * @param {{ title: string, text: string, files?: unknown[] }} payload
+ * @param {(data: { files: unknown[] }) => boolean} [canShare]
+ */
+export function resolveShareCall(payload, canShare) {
+  const textOnly = { title: payload.title, text: payload.text };
+  if (!payload.files || payload.files.length === 0) return textOnly;
+  if (typeof canShare === "function" && canShare({ files: payload.files })) {
+    return { title: payload.title, text: payload.text, files: payload.files };
+  }
+  return textOnly;
+}

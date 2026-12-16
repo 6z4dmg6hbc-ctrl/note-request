@@ -357,8 +357,50 @@ textarea::placeholder {
   -webkit-backdrop-filter: saturate(180%) blur(20px);
 }
 
+.install-hint {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  width: calc(100% - 32px);
+  max-width: 720px;
+  margin: 0 auto 8px;
+  padding: 12px 8px 12px 14px;
+  background: var(--card);
+  border-radius: 12px;
+}
+
+.install-hint[hidden] {
+  display: none;
+}
+
+.install-hint p {
+  margin: 0;
+  flex: 1;
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+#dismiss-hint,
+.text-toggle {
+  min-height: 44px;
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  font-weight: 600;
+  font-size: 15px;
+  padding: 0 8px;
+}
+
+.dock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+
 .dock h2 {
-  margin: 0 0 6px;
+  margin: 0;
   font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.04em;
@@ -366,8 +408,12 @@ textarea::placeholder {
   color: var(--secondary);
 }
 
+#preview[hidden] {
+  display: none !important;
+}
+
 #preview {
-  margin: 0;
+  margin: 0 0 8px;
   max-height: calc(20px + 18px * 7);
   overflow: auto;
   -webkit-overflow-scrolling: touch;
@@ -393,6 +439,38 @@ textarea::placeholder {
 
 .status:empty {
   display: none;
+}
+
+.offline-note,
+.open-note p {
+  margin: 4px 2px 8px;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--secondary);
+}
+
+.offline-note[hidden],
+.open-note[hidden] {
+  display: none;
+}
+
+.open-note a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  margin-top: 8px;
+  border-radius: 12px;
+  background: var(--fill);
+  color: var(--blue);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+button.process {
+  flex: 0 0 auto;
+  width: 100%;
+  margin: 2px 0 8px;
 }
 
 .action-row {
@@ -491,6 +569,10 @@ button.quiet:active {
 }
 
 @media (min-width: 980px) {
+  .install-hint {
+    max-width: 1080px;
+  }
+
   .masthead {
     max-width: 1120px;
     padding-left: 20px;

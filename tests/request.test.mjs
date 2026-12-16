@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DEFAULTS, PERSISTED_KEYS, buildRequest, mergeState } from "../request.js";
+import {
+  DEFAULTS,
+  PERSISTED_KEYS,
+  buildRequest,
+  buildSharePayload,
+  mergeState,
+  resolveShareCall,
+  showRequestPreference,
+} from "../request.js";
 
 const DEFAULT_TEXT = `NOTE TAKER REQUEST
 
@@ -163,4 +171,43 @@ test("ephemeral fields are not in the persisted key list", () => {
   for (const key of ["source", "dateRecorded", "speakers", "context"]) {
     assert.equal(PERSISTED_KEYS.includes(key), false);
   }
+});
+
+test("the request panel stays hidden until the saved choice says to show it", () => {
+  assert.equal(showRequestPreference(null), false);
+  assert.equal(showRequestPreference(undefined), false);
+  assert.equal(showRequestPreference(""), false);
+  assert.equal(showRequestPreference("0"), false);
+  assert.equal(showRequestPreference("false"), false);
+  assert.equal(showRequestPreference(false), false);
+  assert.equal(showRequestPreference("1"), true);
+  assert.equal(showRequestPreference("true"), true);
+  assert.equal(showRequestPreference(true), true);
+});
+
+test("share payload keeps files only when canShare accepts them", () => {
+  const audio = { name: "standup.m4a" };
+  const notes = { name: "notes.txt" };
+  const text = buildRequest({ source: "standup.m4a" });
+  const payload = buildSharePayload({ text, files: [audio, null, notes] });
+  assert.equal(payload.title, "Note Taker Request");
+  assert.match(payload.text, /NOTE TAKER REQUEST/);
+  assert.deepEqual(payload.files, [audio, notes]);
+
+  const accepted = [];
+  const withFiles = resolveShareCall(payload, (data) => {
+    accepted.push(data);
+    return Array.isArray(data.files) && data.files.length === 2;
+  });
+  assert.deepEqual(accepted, [{ files: [audio, notes] }]);
+  assert.deepEqual(withFiles.files, [audio, notes]);
+  assert.equal(withFiles.text, text);
+
+  const textOnly = resolveShareCall(payload, () => false);
+  assert.equal(textOnly.files, undefined);
+  assert.equal(textOnly.text, text);
+
+  const noFiles = resolveShareCall(buildSharePayload({ text, files: [] }), () => true);
+  assert.equal(noFiles.files, undefined);
+  assert.equal(resolveShareCall(payload).files, undefined);
 });

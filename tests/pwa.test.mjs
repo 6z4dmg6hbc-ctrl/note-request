@@ -65,6 +65,7 @@ test("service worker precaches the files the page needs", () => {
   const assets = assetList();
   const refs = [...html.matchAll(/\b(?:href|src)="([^"]+)"/g)].map((match) => match[1]);
   for (const ref of refs) {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(ref)) continue;
     assert.ok(assets.includes(ref), `missing from precache: ${ref}`);
   }
   for (const file of ["./request.js", "./", "./index.html", "./sw.js"]) {
@@ -88,7 +89,15 @@ test("service worker precaches the files the page needs", () => {
   for (const line of assetLines) {
     assert.equal(line.startsWith("./"), true, line);
   }
-  assert.match(sw, /CACHE_VERSION = "note-taker-request-v2"/);
+  assert.match(sw, /CACHE_VERSION = "note-taker-request-v3"/);
+  assert.equal(manifest.display, "standalone");
+  const anchors = [...html.matchAll(/<a\b[^>]*>/g)].map((match) => match[0]);
+  assert.ok(anchors.some((tag) => tag.includes("grokbot://")));
+  for (const tag of anchors) {
+    assert.match(tag, /target="_blank"/);
+    assert.doesNotMatch(tag, /target="_self"/);
+  }
+  assert.match(html, /For the app window: Share › Add to Home Screen/);
   assert.match(sw, /skipWaiting/);
   assert.match(sw, /caches\.delete/);
   assert.equal(existsSync(new URL("../icons/apple-touch-icon.png", import.meta.url)), true);

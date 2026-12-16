@@ -1,9 +1,13 @@
 import {
   DEFAULTS,
+  SHOW_REQUEST_KEY,
   STORAGE_KEY,
   buildRequest,
+  buildSharePayload,
   mergeState,
   persistedSlice,
+  resolveShareCall,
+  showRequestPreference,
 } from "./request.js";
 
 const form = document.querySelector("#form");
@@ -16,11 +20,19 @@ const folderField = document.querySelector("#apple-folder-field");
 const shareButton = document.querySelector("#share");
 const copyButton = document.querySelector("#copy");
 const resetButton = document.querySelector("#reset");
+const processButton = document.querySelector("#process");
+const toggleRequestButton = document.querySelector("#toggle-request");
+const offlineNote = document.querySelector("#offline-note");
+const openNoteWrap = document.querySelector("#open-note-wrap");
+const installHint = document.querySelector("#install-hint");
+const dismissHintButton = document.querySelector("#dismiss-hint");
 
-const FILE_EMPTY = "No file selected. Included only when you Share.";
+const FILE_EMPTY = "No file selected. Included when you Process or Share.";
+const HINT_KEY = "note-taker-request:install-hint";
+const SHARE_TITLE = "Note Taker Request";
 
-/** @type {File | null} */
-let selectedFile = null;
+/** @type {File[]} */
+let selectedFiles = [];
 let copyTimer = 0;
 
 function readState() {
@@ -47,12 +59,69 @@ function updateFolder() {
 }
 
 function updateFileLabel() {
-  if (selectedFile) {
-    fileName.textContent = selectedFile.name;
+  if (selectedFiles.length) {
+    fileName.textContent = selectedFiles.map((file) => file.name).join(", ");
     clearFileButton.hidden = false;
   } else {
     fileName.textContent = FILE_EMPTY;
     clearFileButton.hidden = true;
+  }
+}
+
+function currentPayload() {
+  return buildSharePayload({
+    title: SHARE_TITLE,
+    text: preview.textContent,
+    files: selectedFiles,
+  });
+}
+
+function applyShowRequest(show) {
+  preview.hidden = !show;
+  toggleRequestButton.textContent = show ? "Hide request" : "Show request";
+  toggleRequestButton.setAttribute("aria-expanded", show ? "true" : "false");
+}
+
+function loadShowRequest() {
+  try {
+    return localStorage.getItem(SHOW_REQUEST_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function persistShowRequest(show) {
+  try {
+    localStorage.setItem(SHOW_REQUEST_KEY, show ? "1" : "0");
+  } catch {
+    // The panel still toggles for this visit.
+  }
+}
+
+function updateOfflineNote() {
+  offlineNote.hidden = navigator.onLine;
+}
+
+function showOpenNote(show) {
+  openNoteWrap.hidden = !show;
+}
+
+function isIos() {
+  const ua = navigator.userAgent || "";
+  if (/iPad|iPhone|iPod/.test(ua)) return true;
+  return navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+}
+
+function isStandalone() {
+  if (navigator.standalone === true) return true;
+  return window.matchMedia("(display-mode: standalone)").matches;
+}
+
+function loadHintDismissed() {
+  try {
+    return localStorage.getItem(HINT_KEY) === "1";
+  } catch {
+    return false;
   }
 }
 
@@ -132,48 +201,78 @@ async function onCopy() {
   else setStatus("Couldn’t copy. Select the request and copy it manually.");
 }
 
-async function onShare() {
+function shareStatus(call, hadFiles) {
+  if (call.files && call.files.length) {
+    const names = call.files.map((file) => file.name).join(", ");
+    return `Shared with ${names}.`;
+  }
+  if (hadFiles) {
+    return "Shared the request text. This browser couldn’t attach the file, so send it separately.";
+  }
+  return "Shared.";
+}
+
+async function shareRequest() {
   const text = preview.textContent;
-  const title = "Note Taker Request";
+  const payload = currentPayload();
   if (typeof navigator.share !== "function") {
-    const ok = await copyText(text);
-    if (ok) showCopied("Sharing isn’t available in this browser. Copied the request instead.");
-    else setStatus("Sharing isn’t available in this browser.");
+    return { ok: false, copied: await copyText(text), cancelled: false, reason: "unavailable" };
+  }
+  const call = resolveShareCall(
+    payload,
+    typeof navigator.canShare === "function" ? (data) => navigator.canShare(data) : undefined,
+  );
+  try {
+    await navigator.share(call);
+    return { ok: true, call, hadFiles: selectedFiles.length > 0, cancelled: false, copied: false };
+  } catch (error) {
+    if (error && error.name === "AbortError") {
+      return { ok: false, cancelled: true, copied: false };
+    }
+    return { ok: false, cancelled: false, copied: await copyText(text), reason: "failed" };
+  }
+}
+
+async function onShare() {
+  const result = await shareRequest();
+  if (result.cancelled) return;
+  if (result.ok) {
+    setStatus(shareStatus(result.call, result.hadFiles));
     return;
   }
-
-  try {
-    if (selectedFile && typeof navigator.canShare === "function") {
-      const withFile = { title, text, files: [selectedFile] };
-      if (navigator.canShare(withFile)) {
-        await navigator.share(withFile);
-        setStatus(`Shared with ${selectedFile.name}.`);
-        return;
-      }
-    }
-    await navigator.share({ title, text });
-    setStatus(
-      selectedFile
-        ? "Shared the request text. This browser couldn’t attach the file, so send it separately."
-        : "Shared.",
-    );
-  } catch (error) {
-    if (error && error.name === "AbortError") return;
-    const ok = await copyText(text);
-    if (ok) showCopied("Couldn’t open the share sheet. Copied the request instead.");
+  if (result.reason === "failed") {
+    if (result.copied) showCopied("Couldn’t open the share sheet. Copied the request instead.");
     else setStatus("Couldn’t share the request.");
+    return;
   }
+  if (result.copied) showCopied("Sharing isn’t available in this browser. Copied the request instead.");
+  else setStatus("Sharing isn’t available in this browser.");
+}
+
+async function onProcess() {
+  const result = await shareRequest();
+  if (result.cancelled) return;
+  if (result.ok) {
+    showOpenNote(false);
+    const shared = shareStatus(result.call, result.hadFiles);
+    setStatus(`${shared} Choose Note Taker in the share sheet.`);
+    return;
+  }
+  showOpenNote(true);
+  if (result.copied) setStatus("Copied the request. If that didn’t open Note Taker, try the link below.");
+  else setStatus("Couldn’t share the request. You can try Open Note Taker.");
 }
 
 function onReset() {
   clearSaved();
-  selectedFile = null;
+  selectedFiles = [];
   fileInput.value = "";
   writeState(DEFAULTS);
   updateFileLabel();
   updateFolder();
   render();
   copyButton.textContent = "Copy";
+  showOpenNote(false);
   setStatus("Reset to defaults.");
 }
 
@@ -193,14 +292,20 @@ form.addEventListener("change", () => {
 });
 
 fileInput.addEventListener("change", () => {
-  selectedFile = fileInput.files && fileInput.files[0] ? fileInput.files[0] : null;
+  selectedFiles = fileInput.files ? [...fileInput.files] : [];
   updateFileLabel();
 });
 
 clearFileButton.addEventListener("click", () => {
-  selectedFile = null;
+  selectedFiles = [];
   fileInput.value = "";
   updateFileLabel();
+});
+
+toggleRequestButton.addEventListener("click", () => {
+  const show = preview.hidden;
+  applyShowRequest(show);
+  persistShowRequest(show);
 });
 
 shareButton.addEventListener("click", () => {
@@ -209,12 +314,28 @@ shareButton.addEventListener("click", () => {
 copyButton.addEventListener("click", () => {
   onCopy();
 });
+processButton.addEventListener("click", () => {
+  onProcess();
+});
 resetButton.addEventListener("click", onReset);
+dismissHintButton.addEventListener("click", () => {
+  installHint.hidden = true;
+  try {
+    localStorage.setItem(HINT_KEY, "1");
+  } catch {
+    // The hint stays closed until the next visit.
+  }
+});
+window.addEventListener("online", updateOfflineNote);
+window.addEventListener("offline", updateOfflineNote);
 
 writeState(mergeState(loadSaved()));
 updateFolder();
 updateFileLabel();
 render();
+applyShowRequest(showRequestPreference(loadShowRequest()));
+updateOfflineNote();
+installHint.hidden = !(isIos() && !isStandalone() && !loadHintDismissed());
 
 if ("serviceWorker" in navigator) {
   const hadController = Boolean(navigator.serviceWorker.controller);
