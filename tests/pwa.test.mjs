@@ -6,6 +6,7 @@ const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
 const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
 const request = readFileSync(new URL("../request.js", import.meta.url), "utf8");
+const delivery = readFileSync(new URL("../delivery.js", import.meta.url), "utf8");
 const sw = readFileSync(new URL("../sw.js", import.meta.url), "utf8");
 const manifest = JSON.parse(readFileSync(new URL("../manifest.webmanifest", import.meta.url), "utf8"));
 
@@ -51,14 +52,17 @@ test("page has the Apple web app tags and safe-area layout", () => {
   assert.match(html, /Note Taker always asks before doing any of these/);
 });
 
-test("the form does not call the network", () => {
-  const shell = [html, css, app, request].join("\n").replace(/url\("data:[^"]*"\)/g, "");
+test("the app does not ship a processing endpoint", () => {
+  const shell = [html, css, app, request, delivery].join("\n").replace(/url\("data:[^"]*"\)/g, "");
   assert.doesNotMatch(shell, /https?:\/\//);
-  assert.doesNotMatch(app, /\bfetch\s*\(/);
   assert.doesNotMatch(request, /\bfetch\s*\(/);
+  assert.doesNotMatch(delivery, /\bfetch\s*\(/);
+  assert.match(app, /fetch\(\s*url/);
+  assert.doesNotMatch(app, /fetch\(\s*["'`]/);
   assert.match(app, /navigator\.share/);
   assert.match(app, /navigator\.canShare/);
   assert.match(app, /localStorage/);
+  assert.match(app, /indexedDB|listOutbox/);
 });
 
 test("service worker precaches the files the page needs", () => {
@@ -68,7 +72,10 @@ test("service worker precaches the files the page needs", () => {
     if (/^[a-z][a-z0-9+.-]*:/i.test(ref)) continue;
     assert.ok(assets.includes(ref), `missing from precache: ${ref}`);
   }
-  for (const file of ["./request.js", "./", "./index.html", "./sw.js"]) {
+  for (const imported of app.matchAll(/from "(\.\/[^"]+)"/g)) {
+    assert.ok(assets.includes(imported[1]), imported[1]);
+  }
+  for (const file of ["./request.js", "./delivery.js", "./", "./index.html", "./sw.js"]) {
     if (file === "./sw.js") {
       assert.doesNotMatch(assets, /sw\.js/);
     } else {
@@ -89,7 +96,9 @@ test("service worker precaches the files the page needs", () => {
   for (const line of assetLines) {
     assert.equal(line.startsWith("./"), true, line);
   }
-  assert.match(sw, /CACHE_VERSION = "note-taker-request-v3"/);
+  assert.match(sw, /CACHE_VERSION = "note-taker-request-v4"/);
+  assert.match(sw, /if \(request\.method !== "GET"\) return;/);
+  assert.doesNotMatch(sw, /cache\.put/);
   assert.equal(manifest.display, "standalone");
   const anchors = [...html.matchAll(/<a\b[^>]*>/g)].map((match) => match[0]);
   assert.ok(anchors.some((tag) => tag.includes("grokbot://")));

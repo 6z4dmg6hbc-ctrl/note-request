@@ -1,4 +1,30 @@
 import {
+  APP_VERSION,
+  MAX_PAYLOAD_BYTES,
+  SETTINGS_KEY_KEY,
+  SETTINGS_URL_KEY,
+  SEND_TIMEOUT_MS,
+  base64ToBytes,
+  FALLBACK_PROMPT,
+  buildNotePayload,
+  buildPingPayload,
+  bytesToBase64,
+  classifyHttpResult,
+  classifySendError,
+  createJob,
+  fallbackChoice,
+  deleteOutboxJob,
+  deliveryPlan,
+  estimatedPayloadBytes,
+  flushQueue,
+  listOutbox,
+  payloadByteLength,
+  putOutboxJob,
+  queueCount,
+  resolveJob,
+  settingsComplete,
+} from "./delivery.js";
+import {
   DEFAULTS,
   SHOW_REQUEST_KEY,
   STORAGE_KEY,
@@ -26,14 +52,43 @@ const offlineNote = document.querySelector("#offline-note");
 const openNoteWrap = document.querySelector("#open-note-wrap");
 const installHint = document.querySelector("#install-hint");
 const dismissHintButton = document.querySelector("#dismiss-hint");
+const workspace = document.querySelector("#workspace");
+const settings = document.querySelector("#settings");
+const settingsNote = document.querySelector("#settings-note");
+const settingsStatus = document.querySelector("#settings-status");
+const processingUrl = document.querySelector("#processing-url");
+const processingKey = document.querySelector("#processing-key");
+const openSettingsButton = document.querySelector("#open-settings");
+const closeSettingsButton = document.querySelector("#close-settings");
+const testConnectionButton = document.querySelector("#test-connection");
+const forgetSettingsButton = document.querySelector("#forget-settings");
+const queueBadge = document.querySelector("#queue-badge");
+const openQueueButton = document.querySelector("#open-queue");
+const fallbackSheet = document.querySelector("#fallback");
+const fallbackTitle = document.querySelector("#fallback-title");
+const fallbackStatus = document.querySelector("#fallback-status");
+const fallbackShareButton = document.querySelector("#fallback-share");
+const fallbackCopyButton = document.querySelector("#fallback-copy");
+const fallbackRetryButton = document.querySelector("#fallback-retry");
+const fallbackDeleteButton = document.querySelector("#fallback-delete");
+const fallbackCloseButton = document.querySelector("#fallback-close");
 
 const FILE_EMPTY = "No file selected. Included when you Process or Share.";
 const HINT_KEY = "note-taker-request:install-hint";
 const SHARE_TITLE = "Note Taker Request";
+const SENT = "Sent. Results will appear in your Note Taker chat.";
+const UNCONFIRMED = "Sent (couldn't confirm).";
+const QUEUED = "Queued, will send when you're online.";
+const NEED_SETTINGS = "Add a processing URL and key to send from the app.";
+const TOO_BIG = "This is over 20 MB, so it can’t be sent from the app. Use Share instead.";
+const REJECTED_SIZE = "The processing service rejected this for size. Use Share instead.";
 
 /** @type {File[]} */
 let selectedFiles = [];
 let copyTimer = 0;
+let busy = false;
+/** @type {{ id: string, live?: boolean, payload: { request_text: string, files?: object[] } } | null} */
+let activeFallback = null;
 
 function readState() {
   const state = { ...DEFAULTS };
@@ -66,14 +121,6 @@ function updateFileLabel() {
     fileName.textContent = FILE_EMPTY;
     clearFileButton.hidden = true;
   }
-}
-
-function currentPayload() {
-  return buildSharePayload({
-    title: SHARE_TITLE,
-    text: preview.textContent,
-    files: selectedFiles,
-  });
 }
 
 function applyShowRequest(show) {
@@ -212,11 +259,15 @@ function shareStatus(call, hadFiles) {
   return "Shared.";
 }
 
-async function shareRequest() {
-  const text = preview.textContent;
-  const payload = currentPayload();
+async function shareRequest({ text = preview.textContent, files = selectedFiles, copyOnFailure = true } = {}) {
+  const payload = buildSharePayload({ title: SHARE_TITLE, text, files });
   if (typeof navigator.share !== "function") {
-    return { ok: false, copied: await copyText(text), cancelled: false, reason: "unavailable" };
+    return {
+      ok: false,
+      copied: copyOnFailure ? await copyText(text) : false,
+      cancelled: false,
+      reason: "unavailable",
+    };
   }
   const call = resolveShareCall(
     payload,
@@ -224,12 +275,130 @@ async function shareRequest() {
   );
   try {
     await navigator.share(call);
-    return { ok: true, call, hadFiles: selectedFiles.length > 0, cancelled: false, copied: false };
+    return { ok: true, call, hadFiles: files.length > 0, cancelled: false, copied: false };
   } catch (error) {
     if (error && error.name === "AbortError") {
       return { ok: false, cancelled: true, copied: false };
     }
-    return { ok: false, cancelled: false, copied: await copyText(text), reason: "failed" };
+    return {
+      ok: false,
+      cancelled: false,
+      copied: copyOnFailure ? await copyText(text) : false,
+      reason: "failed",
+    };
+  }
+}
+
+function fallbackFiles() {
+  if (!activeFallback) return [];
+  if (activeFallback.live) return selectedFiles;
+  return filesFromPayload(activeFallback.payload);
+}
+
+function fallbackText() {
+  if (!activeFallback) return "";
+  if (activeFallback.live) return preview.textContent;
+  return activeFallback.payload.request_text || "";
+}
+
+async function finishFallback(choice) {
+  const decision = fallbackChoice(choice);
+  const job = activeFallback;
+  if (!job || decision === "keep") {
+    hideFallback();
+    return;
+  }
+  if (decision === "retry") return;
+  if (!job.live) await deleteOutboxJob(job.id);
+  if (job.live) clearAttachments();
+  hideFallback();
+  await refreshBadge();
+}
+
+async function onFallbackShare() {
+  const result = await shareRequest({ text: fallbackText(), files: fallbackFiles(), copyOnFailure: false });
+  if (result.cancelled) return;
+  if (!result.ok) {
+    fallbackStatus.textContent = "Couldn't open the share sheet. You can copy the request instead.";
+    return;
+  }
+  const shared = shareStatus(result.call, result.hadFiles);
+  await finishFallback("share");
+  setStatus(shared);
+}
+
+async function onFallbackCopy() {
+  const ok = await copyText(fallbackText());
+  if (!ok) {
+    fallbackStatus.textContent = "Couldn't copy the request.";
+    return;
+  }
+  openNoteTaker();
+  await finishFallback("copy");
+  setStatus("Copied the request. Opening Note Taker may not work on every device.");
+}
+
+async function onFallbackRetry() {
+  const job = activeFallback;
+  if (!job || job.live) {
+    hideFallback();
+    onProcess();
+    return;
+  }
+  if (busy) return;
+  const settings = currentSettings();
+  if (!settingsComplete(settings.url, settings.key)) {
+    showSettings(NEED_SETTINGS);
+    return;
+  }
+  if (!navigator.onLine) {
+    fallbackStatus.textContent = QUEUED;
+    return;
+  }
+  setBusy(true);
+  fallbackRetryButton.disabled = true;
+  fallbackStatus.textContent = "Sending…";
+  try {
+    const response = await postJson(settings.url, settings.key, job.payload);
+    const classified = classifyHttpResult(response);
+    if (classified.outcome === "sent" || classified.outcome === "unconfirmed") {
+      await deleteOutboxJob(job.id);
+      hideFallback();
+      setStatus(messageFor(classified));
+      return;
+    }
+    const decided = resolveJob({ ...job, hold: false, needsFallback: false }, { outcome: classified.outcome, fromUser: true });
+    await putOutboxJob(decided.job);
+    activeFallback = decided.job;
+    fallbackStatus.textContent = "Still couldn't send.";
+  } catch (error) {
+    if (!navigator.onLine) {
+      fallbackStatus.textContent = QUEUED;
+      return;
+    }
+    const decided = resolveJob({ ...job, hold: false, needsFallback: false }, { outcome: classifySendError(error), fromUser: true });
+    await putOutboxJob(decided.job);
+    activeFallback = decided.job;
+    fallbackStatus.textContent = reachError(error);
+  } finally {
+    fallbackRetryButton.disabled = false;
+    setBusy(false);
+    await refreshBadge();
+  }
+}
+
+async function onFallbackDelete() {
+  await finishFallback("delete");
+  setStatus("Deleted the queued request.");
+}
+
+async function openQueuedFallback() {
+  try {
+    const jobs = await listOutbox();
+    const job = jobs.find((item) => item.needsFallback) || jobs[0];
+    if (job) showFallback(job);
+  } catch {
+    setStatus("Couldn't open the queued request.");
   }
 }
 
@@ -249,18 +418,368 @@ async function onShare() {
   else setStatus("Sharing isn’t available in this browser.");
 }
 
-async function onProcess() {
-  const result = await shareRequest();
-  if (result.cancelled) return;
-  if (result.ok) {
-    showOpenNote(false);
-    const shared = shareStatus(result.call, result.hadFiles);
-    setStatus(`${shared} Choose Note Taker in the share sheet.`);
+function currentSettings() {
+  return {
+    url: processingUrl.value.trim(),
+    key: processingKey.value.trim(),
+  };
+}
+
+function loadSettings() {
+  try {
+    processingUrl.value = localStorage.getItem(SETTINGS_URL_KEY) || "";
+    processingKey.value = localStorage.getItem(SETTINGS_KEY_KEY) || "";
+  } catch {
+    processingUrl.value = "";
+    processingKey.value = "";
+  }
+}
+
+function persistSettings() {
+  try {
+    localStorage.setItem(SETTINGS_URL_KEY, processingUrl.value.trim());
+    localStorage.setItem(SETTINGS_KEY_KEY, processingKey.value.trim());
+  } catch {
+    // The fields still work for this visit.
+  }
+}
+
+function forgetSettings() {
+  processingUrl.value = "";
+  processingKey.value = "";
+  try {
+    localStorage.removeItem(SETTINGS_URL_KEY);
+    localStorage.removeItem(SETTINGS_KEY_KEY);
+  } catch {
+    // The fields are already cleared.
+  }
+  settingsNote.hidden = true;
+  settingsStatus.textContent = "Processing URL and key removed from this device.";
+}
+
+function showSettings(message) {
+  if (message) {
+    settingsNote.hidden = false;
+    settingsNote.textContent = message;
+  } else {
+    settingsNote.hidden = true;
+    settingsNote.textContent = "";
+  }
+  workspace.hidden = true;
+  installHint.hidden = true;
+  settings.hidden = false;
+  processingUrl.focus();
+}
+
+function closeSettings() {
+  settings.hidden = true;
+  workspace.hidden = false;
+  installHint.hidden = !(isIos() && !isStandalone() && !loadHintDismissed());
+}
+
+function clearAttachments() {
+  selectedFiles = [];
+  fileInput.value = "";
+  updateFileLabel();
+}
+
+function setBusy(active) {
+  busy = active;
+  processButton.disabled = active;
+  processButton.textContent = active ? "Sending…" : "Process";
+  processButton.setAttribute("aria-busy", active ? "true" : "false");
+}
+
+function renderBadge(count) {
+  queueBadge.textContent = count ? String(count) : "";
+  openQueueButton.hidden = count === 0;
+  openQueueButton.setAttribute("aria-label", count ? `${count} queued` : "Queued requests");
+}
+
+async function refreshBadge() {
+  try {
+    renderBadge(queueCount(await listOutbox()));
+  } catch {
+    renderBadge(0);
+  }
+}
+
+async function fileParts(files) {
+  const parts = [];
+  for (const file of files) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    parts.push({
+      name: file.name,
+      mime: file.type || "application/octet-stream",
+      size: file.size,
+      data_base64: bytesToBase64(bytes),
+    });
+  }
+  return parts;
+}
+
+async function buildCurrentNotePayload() {
+  const options = readState();
+  const requestText = buildRequest(options);
+  if (estimatedPayloadBytes({ requestText, options, files: selectedFiles }) > MAX_PAYLOAD_BYTES) {
+    return { tooLarge: true };
+  }
+  const payload = buildNotePayload({
+    appVersion: APP_VERSION,
+    createdAt: new Date().toISOString(),
+    requestText,
+    options,
+    files: await fileParts(selectedFiles),
+  });
+  if (payloadByteLength(payload) > MAX_PAYLOAD_BYTES) return { tooLarge: true };
+  return { payload };
+}
+
+async function postJson(url, key, body) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SEND_TIMEOUT_MS);
+  try {
+    return await fetch(url, {
+      method: "POST",
+      credentials: "omit",
+      cache: "no-store",
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+  } catch (error) {
+    if (error && error.name === "AbortError") {
+      const timeout = new Error("Timed out");
+      timeout.name = "TimeoutError";
+      throw timeout;
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function filesFromPayload(payload) {
+  return (payload.files || []).map(
+    (file) => new File([base64ToBytes(file.data_base64)], file.name || "attachment", { type: file.mime || "application/octet-stream" }),
+  );
+}
+
+function showFallback(job) {
+  activeFallback = job;
+  fallbackTitle.textContent = job.attempts
+    ? FALLBACK_PROMPT
+    : "This request is still queued. Send it to Note Taker directly instead:";
+  fallbackStatus.textContent = "";
+  fallbackSheet.hidden = false;
+}
+
+function hideFallback() {
+  activeFallback = null;
+  fallbackSheet.hidden = true;
+  fallbackStatus.textContent = "";
+}
+
+function openNoteTaker() {
+  const link = document.createElement("a");
+  link.href = "grokbot://app/v1/agent?id=6f28739d-0089-440b-ba52-aba8bb0b2785";
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+async function rememberFailure(payload, outcome) {
+  const decided = resolveJob(createJob(payload), { outcome, fromUser: true });
+  await putOutboxJob(decided.job);
+  clearAttachments();
+  showFallback(decided.job);
+}
+
+async function errorDetail(response, key) {
+  try {
+    const text = (await response.clone().text()).trim().replace(/\s+/g, " ");
+    if (!text || text.length > 120 || (key && text.includes(key))) return "";
+    return text;
+  } catch {
+    return "";
+  }
+}
+
+function messageFor(classified, detail) {
+  if (classified.outcome === "sent") return SENT;
+  if (classified.outcome === "unconfirmed") return UNCONFIRMED;
+  if (classified.outcome === "too_large") return REJECTED_SIZE;
+  if (detail) return `Couldn’t send (${classified.status}): ${detail}.`;
+  return `Couldn’t send (${classified.status}).`;
+}
+
+function reachError(error) {
+  if (!error || !error.message || error.message === "Failed to fetch") return "Couldn’t reach the processing URL.";
+  return error.message;
+}
+
+async function syncOutbox(before, after) {
+  const kept = new Set(after.map((job) => job.id));
+  for (const job of before) {
+    if (!kept.has(job.id)) await deleteOutboxJob(job.id);
+  }
+  for (const job of after) {
+    const previous = before.find((item) => item.id === job.id);
+    if (!previous || previous.hold !== job.hold || previous.attempts !== job.attempts || previous.needsFallback !== job.needsFallback) {
+      await putOutboxJob(job);
+    }
+  }
+}
+
+async function flushOutbox() {
+  if (busy) return;
+  const settings = currentSettings();
+  if (!navigator.onLine || !settingsComplete(settings.url, settings.key)) {
+    await refreshBadge();
     return;
   }
-  showOpenNote(true);
-  if (result.copied) setStatus("Copied the request. If that didn’t open Note Taker, try the link below.");
-  else setStatus("Couldn’t share the request. You can try Open Note Taker.");
+  let jobs;
+  try {
+    jobs = await listOutbox();
+  } catch {
+    return;
+  }
+  if (!jobs.length) {
+    await refreshBadge();
+    return;
+  }
+  setBusy(true);
+  setStatus("Sending…");
+  try {
+    const flushed = await flushQueue(jobs, {
+      online: true,
+      hasSettings: true,
+      send: (job) => postJson(settings.url, settings.key, job.payload),
+    });
+    await syncOutbox(jobs, flushed.jobs);
+    if (flushed.sheetJob) {
+      showFallback(flushed.sheetJob);
+      return;
+    }
+    const failed = flushed.results.some((item) => item.outcome !== "sent" && item.outcome !== "unconfirmed");
+    const sent = flushed.results.some((item) => item.outcome === "sent" || item.outcome === "unconfirmed");
+    if (failed) {
+      setStatus("Couldn't send. It will try again.");
+      return;
+    }
+    if (sent) {
+      const unconfirmed = flushed.results.some((item) => item.outcome === "unconfirmed");
+      setStatus(unconfirmed ? UNCONFIRMED : SENT);
+    }
+  } catch (error) {
+    setStatus(reachError(error));
+  } finally {
+    setBusy(false);
+    await refreshBadge();
+  }
+}
+
+async function onProcess() {
+  if (busy) return;
+  const settings = currentSettings();
+  if (!settingsComplete(settings.url, settings.key)) {
+    showSettings(NEED_SETTINGS);
+    return;
+  }
+  setBusy(true);
+  setStatus("Sending…");
+  try {
+    const built = await buildCurrentNotePayload();
+    if (built.tooLarge) {
+      setStatus(TOO_BIG);
+      showFallback({
+        id: "live",
+        live: true,
+        attempts: 1,
+        payload: { request_text: buildRequest(readState()), files: [] },
+      });
+      return;
+    }
+    const plan = deliveryPlan({
+      online: navigator.onLine,
+      payloadBytes: payloadByteLength(built.payload),
+    });
+    if (plan === "too_large") {
+      const decided = resolveJob(createJob(built.payload), { outcome: "too_large", fromUser: true });
+      await putOutboxJob(decided.job);
+      clearAttachments();
+      showFallback(decided.job);
+      return;
+    }
+    if (plan === "queue") {
+      await putOutboxJob(createJob(built.payload));
+      clearAttachments();
+      setStatus(QUEUED);
+      return;
+    }
+    let response;
+    try {
+      response = await postJson(settings.url, settings.key, built.payload);
+    } catch (error) {
+      if (!navigator.onLine) {
+        await putOutboxJob(createJob(built.payload));
+        clearAttachments();
+        setStatus(QUEUED);
+        return;
+      }
+      await rememberFailure(built.payload, classifySendError(error));
+      return;
+    }
+    const classified = classifyHttpResult(response);
+    if (classified.outcome === "sent" || classified.outcome === "unconfirmed") {
+      clearAttachments();
+      showOpenNote(false);
+      setStatus(messageFor(classified));
+      return;
+    }
+    await rememberFailure(built.payload, classified.outcome);
+  } catch (error) {
+    setStatus(reachError(error));
+  } finally {
+    setBusy(false);
+    await refreshBadge();
+  }
+}
+
+async function onTestConnection() {
+  const settings = currentSettings();
+  if (!settingsComplete(settings.url, settings.key)) {
+    settingsStatus.textContent = NEED_SETTINGS;
+    return;
+  }
+  if (!navigator.onLine) {
+    settingsStatus.textContent = "You’re offline, so the connection can’t be tested.";
+    return;
+  }
+  testConnectionButton.disabled = true;
+  settingsStatus.textContent = "Testing…";
+  try {
+    const response = await postJson(settings.url, settings.key, buildPingPayload());
+    const classified = classifyHttpResult(response);
+    if (classified.outcome === "sent") settingsStatus.textContent = "Connection works.";
+    else if (classified.outcome === "unconfirmed") settingsStatus.textContent = UNCONFIRMED;
+    else if (classified.outcome === "too_large") settingsStatus.textContent = "The server rejected the test (413).";
+    else {
+      const detail = await errorDetail(response, settings.key);
+      settingsStatus.textContent = detail
+        ? `The server returned ${classified.status}: ${detail}.`
+        : `The server returned ${classified.status}.`;
+    }
+  } catch (error) {
+    settingsStatus.textContent = reachError(error);
+  } finally {
+    testConnectionButton.disabled = false;
+  }
 }
 
 function onReset() {
@@ -317,6 +836,36 @@ copyButton.addEventListener("click", () => {
 processButton.addEventListener("click", () => {
   onProcess();
 });
+openSettingsButton.addEventListener("click", () => {
+  showSettings("");
+});
+openQueueButton.addEventListener("click", () => {
+  openQueuedFallback();
+});
+fallbackShareButton.addEventListener("click", () => {
+  onFallbackShare();
+});
+fallbackCopyButton.addEventListener("click", () => {
+  onFallbackCopy();
+});
+fallbackRetryButton.addEventListener("click", () => {
+  onFallbackRetry();
+});
+fallbackDeleteButton.addEventListener("click", () => {
+  onFallbackDelete();
+});
+fallbackCloseButton.addEventListener("click", () => {
+  hideFallback();
+});
+closeSettingsButton.addEventListener("click", closeSettings);
+testConnectionButton.addEventListener("click", () => {
+  onTestConnection();
+});
+forgetSettingsButton.addEventListener("click", forgetSettings);
+processingUrl.addEventListener("input", persistSettings);
+processingKey.addEventListener("input", persistSettings);
+processingUrl.addEventListener("change", persistSettings);
+processingKey.addEventListener("change", persistSettings);
 resetButton.addEventListener("click", onReset);
 dismissHintButton.addEventListener("click", () => {
   installHint.hidden = true;
@@ -326,7 +875,10 @@ dismissHintButton.addEventListener("click", () => {
     // The hint stays closed until the next visit.
   }
 });
-window.addEventListener("online", updateOfflineNote);
+window.addEventListener("online", () => {
+  updateOfflineNote();
+  flushOutbox();
+});
 window.addEventListener("offline", updateOfflineNote);
 
 writeState(mergeState(loadSaved()));
@@ -335,7 +887,9 @@ updateFileLabel();
 render();
 applyShowRequest(showRequestPreference(loadShowRequest()));
 updateOfflineNote();
+loadSettings();
 installHint.hidden = !(isIos() && !isStandalone() && !loadHintDismissed());
+refreshBadge().then(() => flushOutbox());
 
 if ("serviceWorker" in navigator) {
   const hadController = Boolean(navigator.serviceWorker.controller);

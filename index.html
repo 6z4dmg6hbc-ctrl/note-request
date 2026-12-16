@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
   <meta name="color-scheme" content="light dark">
-  <meta name="description" content="Build a plain-text request for your AI note-taking assistant. Works offline. Nothing is sent until you share it.">
+  <meta name="description" content="Build a plain-text request for your AI note-taking assistant. Works offline. Nothing is sent until you process it.">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -21,10 +21,18 @@
   <div class="app">
     <header class="masthead">
       <img class="mark" src="./icons/icon-192.png" alt="" width="40" height="40">
-      <div>
+      <div class="masthead-text">
         <h1>Note Taker Request</h1>
-        <p class="lede">Build the request, then share it with your assistant along with the file.</p>
+        <p class="lede">Build the request, then send it to your assistant.</p>
       </div>
+      <button type="button" id="open-queue" class="queue-button" hidden aria-label="Queued requests">
+        <span id="queue-badge" class="badge"></span>
+      </button>
+      <button type="button" id="open-settings" class="icon-button" aria-label="Settings">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+          <path fill="currentColor" d="M19.14 12.94a7.49 7.49 0 0 0 .05-.94 7.49 7.49 0 0 0-.05-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.28 7.28 0 0 0-1.63-.94l-.36-2.54a.5.5 0 0 0-.5-.42h-3.84a.5.5 0 0 0-.5.42l-.36 2.54a7.28 7.28 0 0 0-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.84a.5.5 0 0 0 .12.64l2.03 1.58a7.49 7.49 0 0 0-.05.94 7.49 7.49 0 0 0 .05.94L2.83 14.52a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .6.22l2.39-.96c.5.4 1.05.72 1.63.94l.36 2.54a.5.5 0 0 0 .5.42h3.84a.5.5 0 0 0 .5-.42l.36-2.54c.58-.22 1.13-.54 1.63-.94l2.39.96a.5.5 0 0 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.5A3.5 3.5 0 1 1 15.5 12 3.5 3.5 0 0 1 12 15.5z"/>
+        </svg>
+      </button>
     </header>
 
     <div id="install-hint" class="install-hint" hidden>
@@ -32,7 +40,30 @@
       <button type="button" id="dismiss-hint">Close</button>
     </div>
 
-    <div class="workspace">
+    <section id="settings" class="settings" hidden aria-labelledby="settings-heading">
+      <div class="settings-bar">
+        <h2 id="settings-heading">Settings</h2>
+        <button type="button" class="text-toggle" id="close-settings">Done</button>
+      </div>
+      <p id="settings-note" class="settings-note" hidden></p>
+      <div class="card">
+        <label class="field">
+          <span>Processing URL</span>
+          <input id="processing-url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Paste the processing URL">
+        </label>
+        <label class="field">
+          <span>Processing key</span>
+          <input id="processing-key" type="password" autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Paste the key">
+        </label>
+      </div>
+      <div class="settings-actions">
+        <button type="button" class="secondary" id="test-connection">Test connection</button>
+        <button type="button" class="quiet" id="forget-settings">Forget</button>
+      </div>
+      <p id="settings-status" class="status" role="status"></p>
+    </section>
+
+    <div class="workspace" id="workspace">
       <form id="form" class="form-scroll" autocomplete="off" novalidate>
         <fieldset class="section">
           <legend>Input</legend>
@@ -240,11 +271,11 @@
           <button type="button" class="text-toggle" id="toggle-request" aria-expanded="false" aria-controls="preview">Show request</button>
         </div>
         <pre id="preview" hidden></pre>
-        <p id="offline-note" class="offline-note" hidden>Processing needs internet. Share it now and it'll be handled when you're back online.</p>
+        <p id="offline-note" class="offline-note" hidden>You're offline. Process will queue the job and send it when you're back online.</p>
         <p id="status" class="status" role="status"></p>
         <button type="button" class="primary process" id="process">Process</button>
         <div class="action-row">
-          <button type="button" class="secondary" id="share">Share</button>
+          <button type="button" class="secondary" id="share">Share instead</button>
           <button type="button" class="secondary" id="copy">Copy</button>
         </div>
         <button type="button" class="quiet" id="reset">Reset to defaults</button>
@@ -253,6 +284,17 @@
           <a id="open-note" href="grokbot://app/v1/agent?id=6f28739d-0089-440b-ba52-aba8bb0b2785" target="_blank" rel="noopener noreferrer">Open Note Taker</a>
         </div>
       </aside>
+    </div>
+    <div id="fallback" class="sheet" hidden>
+      <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="fallback-title">
+        <h2 id="fallback-title">Couldn't send in the background. Send it to Note Taker directly instead:</h2>
+        <button type="button" class="primary" id="fallback-share">Share to Note Taker</button>
+        <button type="button" class="secondary" id="fallback-copy">Copy request &amp; open Note Taker</button>
+        <button type="button" class="secondary" id="fallback-retry">Retry</button>
+        <button type="button" class="quiet" id="fallback-delete">Delete</button>
+        <button type="button" class="quiet" id="fallback-close">Close</button>
+        <p id="fallback-status" class="status" role="status"></p>
+      </div>
     </div>
   </div>
   <script type="module" src="./app.js"></script>

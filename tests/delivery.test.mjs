@@ -1,0 +1,301 @@
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  APP_VERSION,
+  MAX_PAYLOAD_BYTES,
+  FALLBACK_AFTER_ATTEMPTS,
+  FALLBACK_PROMPT,
+  SEND_TIMEOUT_MS,
+  buildNotePayload,
+  buildPingPayload,
+  bytesToBase64,
+  classifyHttpResult,
+  classifySendError,
+  createJob,
+  deliveryPlan,
+  estimatedPayloadBytes,
+  fallbackChoice,
+  flushQueue,
+  normalizeProcessingUrl,
+  payloadByteLength,
+  queueCount,
+  resolveJob,
+  settingsComplete,
+} from "../delivery.js";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+test("note payload carries the request, options, and file bytes only", () => {
+  const payload = buildNotePayload({
+    createdAt: "2026-12-16T15:00:00.000Z",
+    requestText: "NOTE TAKER REQUEST\n",
+    options: { format: "Apple Note", speakerLabels: true },
+    files: [{ name: "standup.m4a", mime: "audio/mp4", size: 4, data_base64: "YQ==" }],
+  });
+  assert.equal(payload.type, "note_request");
+  assert.equal(payload.app_version, APP_VERSION);
+  assert.equal(payload.created_at, "2026-12-16T15:00:00.000Z");
+  assert.equal(payload.request_text, "NOTE TAKER REQUEST\n");
+  assert.deepEqual(payload.options, { format: "Apple Note", speakerLabels: true });
+  assert.deepEqual(payload.files, [
+    { name: "standup.m4a", mime: "audio/mp4", size: 4, data_base64: "YQ==" },
+  ]);
+  assert.equal("url" in payload, false);
+  assert.equal("key" in payload, false);
+  assert.equal(JSON.stringify(payload).includes("Bearer"), false);
+});
+
+test("connection test body is a ping", () => {
+  assert.deepEqual(buildPingPayload(), {
+    type: "ping",
+    note: "connection test from Note Request app",
+  });
+});
+
+test("oversized and offline deliveries are planned before the request is sent", () => {
+  assert.equal(deliveryPlan({ online: true, payloadBytes: MAX_PAYLOAD_BYTES }), "send");
+  assert.equal(deliveryPlan({ online: true, payloadBytes: MAX_PAYLOAD_BYTES + 1 }), "too_large");
+  assert.equal(deliveryPlan({ online: false, payloadBytes: 32 }), "queue");
+  assert.equal(deliveryPlan({ online: false, payloadBytes: MAX_PAYLOAD_BYTES + 1 }), "too_large");
+  const estimate = estimatedPayloadBytes({
+    requestText: "hello",
+    options: { format: "Apple Note" },
+    files: [{ name: "big.m4a", size: 16 * 1024 * 1024 }],
+  });
+  assert.ok(estimate > MAX_PAYLOAD_BYTES);
+});
+
+test("2xx is sent, 413 is too large, and an opaque response is unconfirmed", () => {
+  assert.equal(classifyHttpResult({ ok: true, status: 204, type: "cors" }).outcome, "sent");
+  assert.equal(classifyHttpResult({ ok: true, status: 200, type: "basic" }).outcome, "sent");
+  assert.equal(classifyHttpResult({ ok: false, status: 0, type: "opaque" }).outcome, "unconfirmed");
+  assert.equal(classifyHttpResult(null).outcome, "unconfirmed");
+  assert.equal(classifyHttpResult({ ok: false, status: 413, type: "cors" }).outcome, "too_large");
+  assert.equal(classifyHttpResult({ ok: false, status: 401, type: "cors" }).outcome, "error");
+  assert.equal(classifyHttpResult({ ok: false, status: 500, type: "cors" }).status, 500);
+  assert.ok(payloadByteLength(buildPingPayload()) > 0);
+  assert.equal(bytesToBase64(new Uint8Array([104, 105])), "aGk=");
+});
+
+test("settings are empty until both a usable URL and a key are present", () => {
+  assert.equal(normalizeProcessingUrl(""), null);
+  assert.equal(normalizeProcessingUrl("not a url"), null);
+  assert.equal(normalizeProcessingUrl("javascript:alert(1)"), null);
+  assert.equal(settingsComplete("", ""), false);
+  assert.equal(settingsComplete("https://example.com/hook", "  "), false);
+  assert.equal(settingsComplete("https://example.com/hook", "local-key"), true);
+});
+
+test("the queue keeps file bytes and sends the oldest job first", async () => {
+  const file = { name: "notes.txt", mime: "text/plain", size: 1, data_base64: "YQ==" };
+  const first = createJob(
+    buildNotePayload({
+      createdAt: "2026-01-01T00:00:00.000Z",
+      requestText: "one",
+      options: { format: "Apple Note" },
+      files: [file],
+    }),
+    "2026-01-01T00:00:00.000Z-a",
+  );
+  const second = createJob(
+    buildNotePayload({
+      createdAt: "2026-01-02T00:00:00.000Z",
+      requestText: "two",
+      options: {},
+      files: [],
+    }),
+    "2026-01-02T00:00:00.000Z-b",
+  );
+  const jobs = [second, first];
+  assert.equal(queueCount(jobs), 2);
+  const sent = [];
+  const flushed = await flushQueue(jobs, {
+    online: true,
+    hasSettings: true,
+    send: async (job) => {
+      sent.push(job.payload.request_text);
+      assert.equal(JSON.stringify(job).includes("Bearer"), false);
+      return { ok: true, status: 200, type: "cors" };
+    },
+  });
+  assert.deepEqual(sent, ["one", "two"]);
+  assert.equal(queueCount(flushed.jobs), 0);
+  assert.deepEqual(first.payload.files, [file]);
+});
+
+test("the queue waits offline, skips a missing key, and holds a 413", async () => {
+  const job = createJob(
+    buildNotePayload({ createdAt: "2026-02-01T00:00:00.000Z", requestText: "keep", options: {}, files: [] }),
+    "2026-02-01T00:00:00.000Z-a",
+  );
+  const later = createJob(
+    buildNotePayload({ createdAt: "2026-02-02T00:00:00.000Z", requestText: "later", options: {}, files: [] }),
+    "2026-02-02T00:00:00.000Z-b",
+  );
+  let calls = 0;
+  const offline = await flushQueue([job], {
+    online: false,
+    hasSettings: true,
+    send: async () => {
+      calls += 1;
+      return { ok: true, status: 200, type: "cors" };
+    },
+  });
+  assert.equal(calls, 0);
+  assert.equal(queueCount(offline.jobs), 1);
+
+  const missing = await flushQueue([job], {
+    online: true,
+    hasSettings: false,
+    send: async () => {
+      calls += 1;
+      return { ok: true, status: 200, type: "cors" };
+    },
+  });
+  assert.equal(calls, 0);
+  assert.equal(queueCount(missing.jobs), 1);
+
+  const rejected = await flushQueue([job, later], {
+    online: true,
+    hasSettings: true,
+    send: async () => ({ ok: false, status: 413, type: "cors" }),
+  });
+  assert.equal(queueCount(rejected.jobs), 2);
+  assert.equal(rejected.jobs[0].attempts, 1);
+  assert.equal(rejected.jobs[1].attempts, 1);
+  assert.equal(rejected.sheetJob, null);
+  assert.equal(rejected.results.length, 2);
+  assert.equal(rejected.results[0].outcome, "too_large");
+
+  const failed = await flushQueue([job], {
+    online: true,
+    hasSettings: true,
+    send: async () => {
+      throw new Error("Failed to fetch");
+    },
+  });
+  assert.equal(queueCount(failed.jobs), 1);
+  assert.equal(failed.results[0].outcome, "network");
+  assert.equal(failed.jobs[0].attempts, 1);
+  assert.equal(failed.sheetJob, null);
+});
+
+test("fallback opens for a failed send and keeps the job until it is finished", async () => {
+  assert.equal(SEND_TIMEOUT_MS, 30000);
+  assert.equal(FALLBACK_AFTER_ATTEMPTS, 3);
+  assert.equal(FALLBACK_PROMPT, "Couldn't send in the background. Send it to Note Taker directly instead:");
+  const page = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  assert.match(page, /Couldn't send in the background\. Send it to Note Taker directly instead:/);
+  assert.match(page, /Share to Note Taker/);
+  assert.match(page, /Copy request &amp; open Note Taker/);
+  assert.match(page, /id="fallback-retry">Retry</);
+  assert.equal(classifySendError({ name: "TimeoutError" }), "timeout");
+  assert.equal(classifySendError({ name: "TypeError", message: "Failed to fetch" }), "network");
+
+  const payload = buildNotePayload({
+    createdAt: "2026-03-01T00:00:00.000Z",
+    requestText: "keep me",
+    options: { format: "Apple Note" },
+    files: [{ name: "clip.m4a", mime: "audio/mp4", size: 1, data_base64: "YQ==" }],
+  });
+  const job = createJob(payload, "2026-03-01T00:00:00.000Z-a");
+  const file = job.payload.files[0];
+
+  for (const outcome of ["network", "timeout", "error", "too_large"]) {
+    const decided = resolveJob(job, { outcome, fromUser: true });
+    assert.equal(decided.sheet, true, outcome);
+    assert.equal(decided.action, "fallback");
+    assert.equal(decided.job.attempts, 1);
+    assert.equal(decided.job.needsFallback, true);
+    assert.deepEqual(decided.job.payload.files, [file]);
+    assert.notEqual(decided.job, null);
+  }
+
+  assert.equal(resolveJob(job, { outcome: "sent" }).job, null);
+  assert.equal(resolveJob(job, { outcome: "unconfirmed" }).action, "done");
+  const waiting = resolveJob(job, { outcome: "offline" });
+  assert.equal(waiting.sheet, false);
+  assert.equal(waiting.job.attempts, 0);
+
+  const once = resolveJob(job, { outcome: "network", fromUser: false });
+  const twice = resolveJob(once.job, { outcome: "error", fromUser: false });
+  assert.equal(once.sheet, false);
+  assert.equal(twice.sheet, false);
+  assert.equal(twice.job.attempts, 2);
+  const third = resolveJob(twice.job, { outcome: "timeout", fromUser: false });
+  assert.equal(third.sheet, true);
+  assert.equal(third.job.attempts, 3);
+  assert.equal(third.job.hold, true);
+
+  assert.equal(fallbackChoice("share"), "done");
+  assert.equal(fallbackChoice("copy"), "done");
+  assert.equal(fallbackChoice("delete"), "done");
+  assert.equal(fallbackChoice("retry"), "retry");
+  assert.equal(fallbackChoice("dismiss"), "keep");
+
+  let jobs = [job];
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    const pass = await flushQueue(jobs, {
+      online: true,
+      hasSettings: true,
+      send: async () => {
+        throw Object.assign(new Error("Timed out"), { name: "TimeoutError" });
+      },
+    });
+    assert.equal(pass.sheetJob, null);
+    assert.equal(pass.jobs[0].attempts, attempt);
+    assert.deepEqual(pass.jobs[0].payload.files, [file]);
+    jobs = pass.jobs;
+  }
+  const gaveUp = await flushQueue(jobs, {
+    online: true,
+    hasSettings: true,
+    send: async () => ({ ok: false, status: 500, type: "cors" }),
+  });
+  assert.equal(gaveUp.jobs.length, 1);
+  assert.equal(gaveUp.sheetJob.attempts, 3);
+  assert.equal(gaveUp.jobs[0].needsFallback, true);
+
+  const immediate = await flushQueue([createJob(payload, "2026-03-01T00:00:00.000Z-b")], {
+    online: true,
+    hasSettings: true,
+    fromUser: true,
+    send: async () => ({ ok: false, status: 413, type: "cors" }),
+  });
+  assert.equal(immediate.sheetJob.attempts, 1);
+  assert.equal(immediate.jobs.length, 1);
+
+  const sent = await flushQueue(gaveUp.jobs, {
+    online: true,
+    hasSettings: true,
+    fromUser: true,
+    send: async () => ({ ok: true, status: 204, type: "cors" }),
+  });
+  assert.equal(sent.jobs.length, 1, "a held job is not sent again until retry clears the hold");
+});
+
+function walk(dir, out = []) {
+  for (const name of readdirSync(dir)) {
+    if (name === ".git" || name === "node_modules") continue;
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) walk(path, out);
+    else out.push(path);
+  }
+  return out;
+}
+
+test("the repo does not contain a processing endpoint or key", () => {
+  const files = walk(root).filter((path) =>
+    /\.(html|css|js|mjs|json|md|py|webmanifest|txt)$/.test(path) || path.endsWith("_headers"),
+  );
+  const combined = files.map((path) => readFileSync(path, "utf8")).join("\n");
+  assert.doesNotMatch(combined, /api2\.cursor\.sh/);
+  assert.doesNotMatch(combined, /automations\/webhook\/[0-9a-f-]{16,}/i);
+  assert.doesNotMatch(combined, /Bearer\s+[A-Za-z0-9._~+/-]{12,}/);
+  assert.doesNotMatch(combined, /fetch\(\s*["'`]https?:/);
+  assert.match(readFileSync(join(root, "app.js"), "utf8"), /fetch\(\s*url/);
+  assert.equal(settingsComplete("", ""), false);
+});

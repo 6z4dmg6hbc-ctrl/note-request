@@ -1,8 +1,8 @@
 # Note Taker Request
 
-A small Progressive Web App that builds a plain-text request for an AI note-taking assistant. You fill in the form, attach audio or text files if you have them, then tap Process to hand the request to Note Taker through the share sheet. Share and Copy are still there. The request text stays hidden until you tap Show request.
+A small Progressive Web App that builds a plain-text request for an AI note-taking assistant. You fill in the form, attach audio or text files if you have them, then tap Process. The request text stays hidden until you tap Show request. Share instead and Copy stay available.
 
-There is no backend, no account, no analytics, and no API key. The form does not send anything on its own. Files stay in memory and are included only when you tap Process or Share and the browser allows sharing files. If sharing is not available, Process copies the request and offers an Open Note Taker link. Preferences, including whether the request text is shown, are stored in `localStorage` on the device. Source, date recorded, speakers, context, and the chosen files start blank every time you open the app.
+There is no backend in this repo, no account, and no analytics. Process sends the job to the processing URL saved in Settings on this device. The URL and key live only in `localStorage`. They are not part of the source. If you are offline, the job waits on the device, including its files, and sends when you are back online. If sending fails, the job stays queued and the app offers to share it to Note Taker, copy it, or try again. Preferences, including whether the request text is shown, are stored on the device. Source, date recorded, speakers, context, and the chosen files start blank every time you open the app.
 
 The app is static files. There is no build step. Every page, manifest, icon, and service-worker URL is relative (`./`), so the same files work at the root of a host and under a project path such as `/note-request/`.
 
@@ -57,7 +57,7 @@ The same steps work on iPad, in portrait and landscape.
 1. Open the installed app once while you are online, and wait for it to finish loading.
 2. Turn on Airplane Mode.
 3. Force-quit the app (swipe it away), then open it again from the Home Screen.
-4. The form should appear and the request text should still update as you change options. Copy still works. Share depends on the other app you share to, which may need a network.
+4. The form should appear and the request text should still update as you change options. Copy still works. Process keeps the job on the device and sends it after you are online again.
 
 iOS can drop a website’s saved files if you do not open the app for a long time. Open it once online and it saves itself again.
 
