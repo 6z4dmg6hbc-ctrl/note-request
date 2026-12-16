@@ -3,6 +3,7 @@
 export const APP_VERSION = "4";
 export const MAX_PAYLOAD_BYTES = 20 * 1024 * 1024;
 export const SEND_TIMEOUT_MS = 30000;
+export const RECENT_TTL_MS = 48 * 60 * 60 * 1000;
 export const FALLBACK_AFTER_ATTEMPTS = 3;
 export const FALLBACK_PROMPT = "Couldn't send in the background. Send it to Note Taker directly instead:";
 export const SETTINGS_URL_KEY = "note-taker-request:processing-url";
@@ -103,11 +104,37 @@ export function base64ToBytes(value) {
   return bytes;
 }
 
-export function classifySendError(error) {
-  if (!error) return "network";
-  if (error.name === "TimeoutError" || error.timedOut === true) return "timeout";
-  if (error.name === "AbortError" && /timed out|timeout/i.test(String(error.message || ""))) return "timeout";
+/**
+ * A TypeError while online is Safari failing to read a response that was
+ * delivered. An abort is a real timeout. Offline stays queued.
+ */
+export function classifySendError(error, { online = true } = {}) {
+  if (error && (error.name === "TimeoutError" || error.name === "AbortError" || error.timedOut === true)) {
+    return "timeout";
+  }
+  if (!online) return "offline";
+  if (error && error.name === "TypeError") return "unconfirmed";
   return "network";
+}
+
+export function pruneRecent(entries, now = Date.now(), ttl = RECENT_TTL_MS) {
+  const kept = [];
+  const expired = [];
+  for (const entry of entries || []) {
+    const age = now - Number(entry.sentAt);
+    if (!Number.isFinite(age) || age >= ttl) expired.push(entry);
+    else kept.push(entry);
+  }
+  kept.sort((a, b) => Number(b.sentAt) - Number(a.sentAt));
+  return { kept, expired };
+}
+
+export function createRecentSend(payload, sentAt = Date.now(), id) {
+  return {
+    id: id || `${sentAt}-${Math.random().toString(36).slice(2, 10)}`,
+    sentAt,
+    payload,
+  };
 }
 
 /**
@@ -188,7 +215,7 @@ export async function flushQueue(jobs, { online, hasSettings, send, fromUser = f
     }
     if (outcome === "sent" || outcome === "unconfirmed") {
       current.splice(index, 1);
-      results.push({ id: job.id, outcome, response, sheet: false });
+      results.push({ id: job.id, outcome, response, sheet: false, payload: job.payload });
       continue;
     }
     const decided = resolveJob(job, { outcome, fromUser });
@@ -201,13 +228,15 @@ export async function flushQueue(jobs, { online, hasSettings, send, fromUser = f
 
 const DB_NAME = "note-taker-request";
 const DB_STORE = "outbox";
+const RECENT_STORE = "recent";
 
 function openOutbox() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 1);
+    const request = indexedDB.open(DB_NAME, 2);
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(DB_STORE)) db.createObjectStore(DB_STORE, { keyPath: "id" });
+      if (!db.objectStoreNames.contains(RECENT_STORE)) db.createObjectStore(RECENT_STORE, { keyPath: "id" });
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
@@ -246,5 +275,27 @@ export async function deleteOutboxJob(id) {
   const db = await openOutbox();
   const tx = db.transaction(DB_STORE, "readwrite");
   tx.objectStore(DB_STORE).delete(id);
+  await transactionDone(tx);
+}
+
+export async function listRecent(now = Date.now()) {
+  const db = await openOutbox();
+  const all = await requestResult(db.transaction(RECENT_STORE, "readonly").objectStore(RECENT_STORE).getAll());
+  const { kept, expired } = pruneRecent(all || [], now);
+  for (const entry of expired) await deleteRecent(entry.id);
+  return kept;
+}
+
+export async function putRecent(entry) {
+  const db = await openOutbox();
+  const tx = db.transaction(RECENT_STORE, "readwrite");
+  tx.objectStore(RECENT_STORE).put(entry);
+  await transactionDone(tx);
+}
+
+export async function deleteRecent(id) {
+  const db = await openOutbox();
+  const tx = db.transaction(RECENT_STORE, "readwrite");
+  tx.objectStore(RECENT_STORE).delete(id);
   await transactionDone(tx);
 }

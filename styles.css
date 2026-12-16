@@ -271,6 +271,41 @@ h1 {
   margin-top: 8px;
 }
 
+.recent-hint {
+  display: block;
+  width: 100%;
+  margin: 0 0 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: left;
+  min-height: 44px;
+}
+
+.recent-hint[hidden] {
+  display: none;
+}
+
+.recent-card {
+  margin: 0 0 12px;
+  padding: 12px 16px 8px;
+}
+
+.recent-card p {
+  margin: 0 0 4px;
+}
+
+.recent-card .secondary,
+.recent-card .quiet {
+  width: 100%;
+  flex: 0 0 auto;
+  margin-top: 8px;
+}
+
 .form-scroll {
   flex: 1;
   min-height: 0;

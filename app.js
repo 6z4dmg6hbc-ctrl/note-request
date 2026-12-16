@@ -12,14 +12,18 @@ import {
   classifyHttpResult,
   classifySendError,
   createJob,
+  createRecentSend,
   fallbackChoice,
   deleteOutboxJob,
+  deleteRecent,
   deliveryPlan,
   estimatedPayloadBytes,
   flushQueue,
   listOutbox,
+  listRecent,
   payloadByteLength,
   putOutboxJob,
+  putRecent,
   queueCount,
   resolveJob,
   settingsComplete,
@@ -63,6 +67,12 @@ const closeSettingsButton = document.querySelector("#close-settings");
 const testConnectionButton = document.querySelector("#test-connection");
 const forgetSettingsButton = document.querySelector("#forget-settings");
 const queueBadge = document.querySelector("#queue-badge");
+const recentHint = document.querySelector("#recent-hint");
+const recentScreen = document.querySelector("#recent");
+const recentList = document.querySelector("#recent-list");
+const recentEmpty = document.querySelector("#recent-empty");
+const closeRecentButton = document.querySelector("#close-recent");
+const openRecentSettingsButton = document.querySelector("#open-recent-settings");
 const openQueueButton = document.querySelector("#open-queue");
 const fallbackSheet = document.querySelector("#fallback");
 const fallbackTitle = document.querySelector("#fallback-title");
@@ -77,7 +87,7 @@ const FILE_EMPTY = "No file selected. Included when you Process or Share.";
 const HINT_KEY = "note-taker-request:install-hint";
 const SHARE_TITLE = "Note Taker Request";
 const SENT = "Sent. Results will appear in your Note Taker chat.";
-const UNCONFIRMED = "Sent (couldn't confirm).";
+const TEST_SENT = "Sent. Check your Note Taker chat for the test confirmation.";
 const QUEUED = "Queued, will send when you're online.";
 const NEED_SETTINGS = "Add a processing URL and key to send from the app.";
 const TOO_BIG = "This is over 20 MB, so it can’t be sent from the app. Use Share instead.";
@@ -89,6 +99,7 @@ let copyTimer = 0;
 let busy = false;
 /** @type {{ id: string, live?: boolean, payload: { request_text: string, files?: object[] } } | null} */
 let activeFallback = null;
+let recentReturn = "main";
 
 function readState() {
   const state = { ...DEFAULTS };
@@ -364,7 +375,8 @@ async function onFallbackRetry() {
     if (classified.outcome === "sent" || classified.outcome === "unconfirmed") {
       await deleteOutboxJob(job.id);
       hideFallback();
-      setStatus(messageFor(classified));
+      if (classified.outcome === "unconfirmed") await noteUnconfirmed(job.payload);
+      else setStatus(SENT);
       return;
     }
     const decided = resolveJob({ ...job, hold: false, needsFallback: false }, { outcome: classified.outcome, fromUser: true });
@@ -372,11 +384,18 @@ async function onFallbackRetry() {
     activeFallback = decided.job;
     fallbackStatus.textContent = "Still couldn't send.";
   } catch (error) {
-    if (!navigator.onLine) {
+    const outcome = classifySendError(error, { online: navigator.onLine });
+    if (outcome === "offline") {
       fallbackStatus.textContent = QUEUED;
       return;
     }
-    const decided = resolveJob({ ...job, hold: false, needsFallback: false }, { outcome: classifySendError(error), fromUser: true });
+    if (outcome === "unconfirmed") {
+      await deleteOutboxJob(job.id);
+      hideFallback();
+      await noteUnconfirmed(job.payload);
+      return;
+    }
+    const decided = resolveJob({ ...job, hold: false, needsFallback: false }, { outcome, fromUser: true });
     await putOutboxJob(decided.job);
     activeFallback = decided.job;
     fallbackStatus.textContent = reachError(error);
@@ -458,6 +477,7 @@ function forgetSettings() {
 }
 
 function showSettings(message) {
+  recentScreen.hidden = true;
   if (message) {
     settingsNote.hidden = false;
     settingsNote.textContent = message;
@@ -600,6 +620,150 @@ async function rememberFailure(payload, outcome) {
   showFallback(decided.job);
 }
 
+async function noteUnconfirmed(payload) {
+  await putRecent(createRecentSend(payload));
+  recentHint.hidden = false;
+  setStatus(SENT);
+}
+
+async function refreshRecentHint() {
+  try {
+    const entries = await listRecent();
+    recentHint.hidden = entries.length === 0;
+    return entries;
+  } catch {
+    recentHint.hidden = true;
+    return [];
+  }
+}
+
+function showRecent(from) {
+  recentReturn = from || "main";
+  settings.hidden = true;
+  workspace.hidden = true;
+  installHint.hidden = true;
+  recentScreen.hidden = false;
+  renderRecent();
+}
+
+function closeRecent() {
+  recentScreen.hidden = true;
+  if (recentReturn === "settings") {
+    settings.hidden = false;
+    return;
+  }
+  workspace.hidden = false;
+  installHint.hidden = !(isIos() && !isStandalone() && !loadHintDismissed());
+}
+
+async function renderRecent() {
+  const entries = await refreshRecentHint();
+  recentList.replaceChildren();
+  recentEmpty.hidden = entries.length > 0;
+  for (const entry of entries) {
+    const card = document.createElement("article");
+    card.className = "card recent-card";
+    const name = document.createElement("p");
+    const files = entry.payload && entry.payload.files ? entry.payload.files : [];
+    name.textContent = files.length ? files.map((file) => file.name).join(", ") : "Request";
+    const when = document.createElement("p");
+    when.className = "hint";
+    when.textContent = new Date(entry.sentAt).toLocaleString();
+    const resend = document.createElement("button");
+    resend.type = "button";
+    resend.className = "secondary";
+    resend.textContent = "Resend";
+    resend.addEventListener("click", () => {
+      onResend(entry);
+    });
+    const share = document.createElement("button");
+    share.type = "button";
+    share.className = "secondary";
+    share.textContent = "Share to Note Taker";
+    share.addEventListener("click", () => {
+      onRecentShare(entry);
+    });
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "quiet";
+    remove.textContent = "Delete";
+    remove.addEventListener("click", () => {
+      onRecentDelete(entry);
+    });
+    card.append(name, when, resend, share, remove);
+    recentList.append(card);
+  }
+}
+
+async function onResend(entry) {
+  const settings = currentSettings();
+  if (!settingsComplete(settings.url, settings.key)) {
+    showSettings(NEED_SETTINGS);
+    return;
+  }
+  if (!navigator.onLine) {
+    setStatus(QUEUED);
+    return;
+  }
+  if (busy) return;
+  setBusy(true);
+  try {
+    const response = await postJson(settings.url, settings.key, entry.payload);
+    const classified = classifyHttpResult(response);
+    if (classified.outcome === "sent") {
+      await deleteRecent(entry.id);
+      setStatus(SENT);
+      await renderRecent();
+      return;
+    }
+    if (classified.outcome === "unconfirmed") {
+      await putRecent({ ...entry, sentAt: Date.now() });
+      recentHint.hidden = false;
+      setStatus(SENT);
+      await renderRecent();
+      return;
+    }
+    closeRecent();
+    showFallback({ id: `recent-${entry.id}`, attempts: 1, payload: entry.payload });
+  } catch (error) {
+    const outcome = classifySendError(error, { online: navigator.onLine });
+    if (outcome === "unconfirmed") {
+      await putRecent({ ...entry, sentAt: Date.now() });
+      recentHint.hidden = false;
+      setStatus(SENT);
+      await renderRecent();
+      return;
+    }
+    if (outcome === "offline") {
+      setStatus(QUEUED);
+      return;
+    }
+    closeRecent();
+    showFallback({ id: `recent-${entry.id}`, attempts: 1, payload: entry.payload });
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function onRecentShare(entry) {
+  const result = await shareRequest({
+    text: (entry.payload && entry.payload.request_text) || "",
+    files: filesFromPayload(entry.payload || {}),
+    copyOnFailure: false,
+  });
+  if (result.cancelled) return;
+  if (!result.ok) {
+    setStatus("Couldn't open the share sheet.");
+    return;
+  }
+  setStatus(shareStatus(result.call, result.hadFiles));
+}
+
+async function onRecentDelete(entry) {
+  await deleteRecent(entry.id);
+  await renderRecent();
+}
+
 async function errorDetail(response, key) {
   try {
     const text = (await response.clone().text()).trim().replace(/\s+/g, " ");
@@ -611,8 +775,7 @@ async function errorDetail(response, key) {
 }
 
 function messageFor(classified, detail) {
-  if (classified.outcome === "sent") return SENT;
-  if (classified.outcome === "unconfirmed") return UNCONFIRMED;
+  if (classified.outcome === "sent" || classified.outcome === "unconfirmed") return SENT;
   if (classified.outcome === "too_large") return REJECTED_SIZE;
   if (detail) return `Couldn’t send (${classified.status}): ${detail}.`;
   return `Couldn’t send (${classified.status}).`;
@@ -662,6 +825,9 @@ async function flushOutbox() {
       send: (job) => postJson(settings.url, settings.key, job.payload),
     });
     await syncOutbox(jobs, flushed.jobs);
+    for (const item of flushed.results) {
+      if (item.outcome === "unconfirmed" && item.payload) await noteUnconfirmed(item.payload);
+    }
     if (flushed.sheetJob) {
       showFallback(flushed.sheetJob);
       return;
@@ -672,10 +838,7 @@ async function flushOutbox() {
       setStatus("Couldn't send. It will try again.");
       return;
     }
-    if (sent) {
-      const unconfirmed = flushed.results.some((item) => item.outcome === "unconfirmed");
-      setStatus(unconfirmed ? UNCONFIRMED : SENT);
-    }
+    if (sent) setStatus(SENT);
   } catch (error) {
     setStatus(reachError(error));
   } finally {
@@ -726,20 +889,28 @@ async function onProcess() {
     try {
       response = await postJson(settings.url, settings.key, built.payload);
     } catch (error) {
-      if (!navigator.onLine) {
+      const outcome = classifySendError(error, { online: navigator.onLine });
+      if (outcome === "offline") {
         await putOutboxJob(createJob(built.payload));
         clearAttachments();
         setStatus(QUEUED);
         return;
       }
-      await rememberFailure(built.payload, classifySendError(error));
+      if (outcome === "unconfirmed") {
+        clearAttachments();
+        showOpenNote(false);
+        await noteUnconfirmed(built.payload);
+        return;
+      }
+      await rememberFailure(built.payload, outcome);
       return;
     }
     const classified = classifyHttpResult(response);
     if (classified.outcome === "sent" || classified.outcome === "unconfirmed") {
       clearAttachments();
       showOpenNote(false);
-      setStatus(messageFor(classified));
+      if (classified.outcome === "unconfirmed") await noteUnconfirmed(built.payload);
+      else setStatus(SENT);
       return;
     }
     await rememberFailure(built.payload, classified.outcome);
@@ -767,7 +938,7 @@ async function onTestConnection() {
     const response = await postJson(settings.url, settings.key, buildPingPayload());
     const classified = classifyHttpResult(response);
     if (classified.outcome === "sent") settingsStatus.textContent = "Connection works.";
-    else if (classified.outcome === "unconfirmed") settingsStatus.textContent = UNCONFIRMED;
+    else if (classified.outcome === "unconfirmed") settingsStatus.textContent = TEST_SENT;
     else if (classified.outcome === "too_large") settingsStatus.textContent = "The server rejected the test (413).";
     else {
       const detail = await errorDetail(response, settings.key);
@@ -776,7 +947,11 @@ async function onTestConnection() {
         : `The server returned ${classified.status}.`;
     }
   } catch (error) {
-    settingsStatus.textContent = reachError(error);
+    const outcome = classifySendError(error, { online: navigator.onLine });
+    if (outcome === "unconfirmed") settingsStatus.textContent = TEST_SENT;
+    else if (outcome === "timeout") settingsStatus.textContent = "The test timed out.";
+    else if (outcome === "offline") settingsStatus.textContent = "You’re offline, so the connection can’t be tested.";
+    else settingsStatus.textContent = reachError(error);
   } finally {
     testConnectionButton.disabled = false;
   }
@@ -839,6 +1014,13 @@ processButton.addEventListener("click", () => {
 openSettingsButton.addEventListener("click", () => {
   showSettings("");
 });
+recentHint.addEventListener("click", () => {
+  showRecent("main");
+});
+openRecentSettingsButton.addEventListener("click", () => {
+  showRecent("settings");
+});
+closeRecentButton.addEventListener("click", closeRecent);
 openQueueButton.addEventListener("click", () => {
   openQueuedFallback();
 });
@@ -890,6 +1072,7 @@ updateOfflineNote();
 loadSettings();
 installHint.hidden = !(isIos() && !isStandalone() && !loadHintDismissed());
 refreshBadge().then(() => flushOutbox());
+refreshRecentHint();
 
 if ("serviceWorker" in navigator) {
   const hadController = Boolean(navigator.serviceWorker.controller);

@@ -14,13 +14,16 @@ import {
   bytesToBase64,
   classifyHttpResult,
   classifySendError,
+  RECENT_TTL_MS,
   createJob,
+  createRecentSend,
   deliveryPlan,
   estimatedPayloadBytes,
   fallbackChoice,
   flushQueue,
   normalizeProcessingUrl,
   payloadByteLength,
+  pruneRecent,
   queueCount,
   resolveJob,
   settingsComplete,
@@ -193,7 +196,12 @@ test("fallback opens for a failed send and keeps the job until it is finished", 
   assert.match(page, /Copy request &amp; open Note Taker/);
   assert.match(page, /id="fallback-retry">Retry</);
   assert.equal(classifySendError({ name: "TimeoutError" }), "timeout");
-  assert.equal(classifySendError({ name: "TypeError", message: "Failed to fetch" }), "network");
+  assert.equal(classifySendError({ name: "AbortError" }), "timeout");
+  assert.equal(classifySendError({ name: "TypeError", message: "Load failed" }, { online: true }), "unconfirmed");
+  assert.equal(classifySendError({ name: "TypeError", message: "Failed to fetch" }, { online: true }), "unconfirmed");
+  assert.equal(classifySendError({ name: "TypeError", message: "Load failed" }, { online: false }), "offline");
+  assert.equal(classifySendError(new TypeError("Load failed")), "unconfirmed");
+  assert.equal(resolveJob(createJob(buildPingPayload()), { outcome: "unconfirmed", fromUser: true }).sheet, false);
 
   const payload = buildNotePayload({
     createdAt: "2026-03-01T00:00:00.000Z",
@@ -275,6 +283,54 @@ test("fallback opens for a failed send and keeps the job until it is finished", 
     send: async () => ({ ok: true, status: 204, type: "cors" }),
   });
   assert.equal(sent.jobs.length, 1, "a held job is not sent again until retry clears the hold");
+});
+
+test("an online TypeError is unconfirmed and recent sends expire after 48 hours", async () => {
+  const payload = buildNotePayload({
+    createdAt: "2026-04-01T00:00:00.000Z",
+    requestText: "delivered",
+    options: {},
+    files: [{ name: "clip.m4a", mime: "audio/mp4", size: 1, data_base64: "YQ==" }],
+  });
+  const job = createJob(payload, "2026-04-01T00:00:00.000Z-a");
+  const flushed = await flushQueue([job], {
+    online: true,
+    hasSettings: true,
+    fromUser: true,
+    send: async () => {
+      throw new TypeError("Load failed");
+    },
+  });
+  assert.equal(flushed.sheetJob, null);
+  assert.equal(flushed.jobs.length, 0);
+  assert.equal(flushed.results[0].outcome, "unconfirmed");
+  assert.deepEqual(flushed.results[0].payload.files, payload.files);
+
+  const timedOut = await flushQueue([createJob(payload, "2026-04-01T00:00:00.000Z-b")], {
+    online: true,
+    hasSettings: true,
+    fromUser: true,
+    send: async () => {
+      throw Object.assign(new Error("Timed out"), { name: "AbortError" });
+    },
+  });
+  assert.equal(timedOut.sheetJob.attempts, 1);
+  assert.equal(timedOut.results[0].outcome, "timeout");
+
+  const now = Date.parse("2026-04-03T00:00:00.000Z");
+  const fresh = createRecentSend(payload, now - 60 * 60 * 1000, "fresh");
+  const old = createRecentSend(payload, now - RECENT_TTL_MS, "old");
+  const { kept, expired } = pruneRecent([old, fresh], now);
+  assert.deepEqual(kept.map((entry) => entry.id), ["fresh"]);
+  assert.deepEqual(expired.map((entry) => entry.id), ["old"]);
+  assert.deepEqual(kept[0].payload.files, payload.files);
+  assert.equal(RECENT_TTL_MS, 48 * 60 * 60 * 1000);
+
+  const page = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  assert.match(page, /No result in a few minutes\? Open Recent sends\./);
+  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  assert.match(app, /Sent\. Check your Note Taker chat for the test confirmation\./);
+  assert.match(app, /textContent = "Resend"/);
 });
 
 function walk(dir, out = []) {

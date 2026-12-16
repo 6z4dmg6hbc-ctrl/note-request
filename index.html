@@ -58,9 +58,19 @@
       </div>
       <div class="settings-actions">
         <button type="button" class="secondary" id="test-connection">Test connection</button>
+        <button type="button" class="secondary" id="open-recent-settings">Recent sends</button>
         <button type="button" class="quiet" id="forget-settings">Forget</button>
       </div>
       <p id="settings-status" class="status" role="status"></p>
+    </section>
+
+    <section id="recent" class="settings" hidden aria-labelledby="recent-heading">
+      <div class="settings-bar">
+        <h2 id="recent-heading">Recent sends</h2>
+        <button type="button" class="text-toggle" id="close-recent">Done</button>
+      </div>
+      <div id="recent-list"></div>
+      <p id="recent-empty" class="settings-note" hidden>No recent sends.</p>
     </section>
 
     <div class="workspace" id="workspace">
@@ -273,6 +283,7 @@
         <pre id="preview" hidden></pre>
         <p id="offline-note" class="offline-note" hidden>You're offline. Process will queue the job and send it when you're back online.</p>
         <p id="status" class="status" role="status"></p>
+        <button type="button" id="recent-hint" class="recent-hint" hidden>No result in a few minutes? Open Recent sends.</button>
         <button type="button" class="primary process" id="process">Process</button>
         <div class="action-row">
           <button type="button" class="secondary" id="share">Share instead</button>
