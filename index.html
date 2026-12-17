@@ -90,12 +90,12 @@
               <span id="file-label">File</span>
               <div class="file-controls">
                 <label class="file-picker">
-                  <input id="file" type="file" multiple aria-labelledby="file-label">
+                  <input id="file" type="file" multiple accept=".pages,application/vnd.apple.pages,application/x-iwork-pages-sffpages,.pdf,application/pdf,.txt,.text,.md,.rtf,.doc,.docx,.m4a,.mp3,.wav,.aac,.mp4,.mov,.m4v,.heic,.jpg,.jpeg,.png,.gif,.csv,.eml,audio/*,video/*,image/*,text/plain,application/zip,application/octet-stream" aria-labelledby="file-label">
                   <span>Choose file</span>
                 </label>
                 <button type="button" id="clear-file" hidden>Remove</button>
               </div>
-              <p id="file-name" class="hint">No file selected.</p>
+              <p id="file-name" class="hint">No file selected. Pages (.pages), audio, PDF, and text all work.</p>
             </div>
             <label class="field">
               <span>Type</span>
@@ -105,6 +105,7 @@
                 <option>Video</option>
                 <option>Text</option>
                 <option>PDF</option>
+                <option>Pages</option>
                 <option>Image</option>
                 <option>Handwritten</option>
                 <option>Email</option>

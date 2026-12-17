@@ -58,7 +58,7 @@ export function buildNotePayload({
     options: options ?? {},
     files: (files || []).filter(fileHasBytes).map((file) => ({
       name: file.name,
-      mime: file.mime || file.type || "application/octet-stream",
+      mime: mimeForAttachment(file.name, file.mime || file.type),
       size: file.size,
       data_base64: file.data_base64,
     })),
@@ -117,9 +117,26 @@ export function bytesToBase64(bytes) {
  * Copy a picked file into plain data before Submit.
  * iOS can drop the picker blob, or fire a later empty change, before a deferred read.
  */
+const PAGES_MIME = "application/vnd.apple.pages";
+const PAGES_LEGACY_MIME = "application/x-iwork-pages-sffpages";
+
+/**
+ * iOS often reports a Pages package as zip or an empty type.
+ * Keep a real Pages type when the browser already has one.
+ */
+export function mimeForAttachment(name, mime) {
+  const raw = String(mime || "").trim().toLowerCase();
+  if (raw === PAGES_MIME || raw === PAGES_LEGACY_MIME) return raw;
+  const isPages = String(name || "").toLowerCase().endsWith(".pages");
+  if (isPages && (!raw || raw === "application/octet-stream" || raw === "application/zip" || raw === "application/x-zip-compressed")) {
+    return PAGES_MIME;
+  }
+  return raw || "application/octet-stream";
+}
+
 export async function snapshotFile(file) {
   const name = (file && file.name) || "attachment";
-  const mime = (file && (file.mime || file.type)) || "application/octet-stream";
+  const mime = mimeForAttachment(name, file && (file.mime || file.type));
   if (file && typeof file.data_base64 === "string" && file.data_base64) {
     const decoded = base64ToBytes(file.data_base64);
     return { name, mime, size: decoded.length, data_base64: file.data_base64 };

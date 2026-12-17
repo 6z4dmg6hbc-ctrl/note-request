@@ -96,7 +96,7 @@ test("service worker precaches the files the page needs", () => {
   for (const line of assetLines) {
     assert.equal(line.startsWith("./"), true, line);
   }
-  assert.match(sw, /CACHE_VERSION = "note-taker-request-v6"/);
+  assert.match(sw, /CACHE_VERSION = "note-taker-request-v7"/);
   assert.match(sw, /if \(request\.method !== "GET"\) return;/);
   assert.doesNotMatch(sw, /cache\.put/);
   assert.equal(manifest.display, "standalone");

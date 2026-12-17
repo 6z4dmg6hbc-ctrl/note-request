@@ -83,7 +83,7 @@ const fallbackRetryButton = document.querySelector("#fallback-retry");
 const fallbackDeleteButton = document.querySelector("#fallback-delete");
 const fallbackCloseButton = document.querySelector("#fallback-close");
 
-const FILE_EMPTY = "No file selected.";
+const FILE_EMPTY = "No file selected. Pages (.pages), audio, PDF, and text all work.";
 const PASTE_KEY = "note-taker-request:paste";
 const EMPTY_SEND = "Add a file or paste some text.";
 const HINT_KEY = "note-taker-request:install-hint";

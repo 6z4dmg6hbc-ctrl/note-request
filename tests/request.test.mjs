@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   DEFAULTS,
+  OPTIONS,
   PERSISTED_KEYS,
   buildRequest,
   buildSharePayload,
@@ -38,6 +39,14 @@ FOLLOW-UP (ask me first)
 - Add deadlines to calendar or reminders: No
 - Save to memory for later search: Yes
 `;
+
+test("Pages is an input type and is written into the request", () => {
+  assert.ok(OPTIONS.type.includes("Pages"));
+  const text = buildRequest({ type: "Pages", source: "Notes.pages" });
+  assert.match(text, /^- Type: Pages$/m);
+  assert.match(text, /^- Source: Notes\.pages$/m);
+  assert.equal(mergeState({ type: "Pages" }).type, "Pages");
+});
 
 test("defaults match the request template", () => {
   assert.equal(buildRequest(DEFAULTS), DEFAULT_TEXT);

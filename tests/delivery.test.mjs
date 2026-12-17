@@ -16,6 +16,7 @@ import {
   classifySendError,
   fileHasBytes,
   hasSendableContent,
+  mimeForAttachment,
   pastedText,
   snapshotFile,
   RECENT_TTL_MS,
@@ -98,6 +99,53 @@ test("text-only, file, and empty payloads", async () => {
   assert.match(page, /Add a file or paste some text\./);
   assert.match(app, /hasSendableContent/);
   assert.match(app, /if \(!list\.length\) return/);
+});
+
+test("a Pages document is an attachment with its bytes and Pages mime", async () => {
+  assert.equal(mimeForAttachment("Notes.pages", ""), "application/vnd.apple.pages");
+  assert.equal(mimeForAttachment("Notes.pages", "application/zip"), "application/vnd.apple.pages");
+  assert.equal(mimeForAttachment("Notes.pages", "application/octet-stream"), "application/vnd.apple.pages");
+  assert.equal(
+    mimeForAttachment("Notes.pages", "application/x-iwork-pages-sffpages"),
+    "application/x-iwork-pages-sffpages",
+  );
+  assert.equal(mimeForAttachment("clip.m4a", "audio/mp4"), "audio/mp4");
+
+  const file = await snapshotFile(new File([Uint8Array.from([80, 75, 3, 4])], "Meeting.pages", { type: "" }));
+  assert.equal(file.name, "Meeting.pages");
+  assert.equal(file.mime, "application/vnd.apple.pages");
+  assert.equal(file.size, 4);
+  assert.equal(file.data_base64, "UEsDBA==");
+
+  const legacy = await snapshotFile({
+    name: "Old.pages",
+    type: "application/x-iwork-pages-sffpages",
+    size: 2,
+    arrayBuffer: async () => Uint8Array.from([1, 2]).buffer,
+  });
+  assert.equal(legacy.mime, "application/x-iwork-pages-sffpages");
+  assert.equal(legacy.data_base64, "AQI=");
+
+  const payload = buildNotePayload({
+    createdAt: "2026-12-17T17:00:00.000Z",
+    requestText: "NOTE TAKER REQUEST\n",
+    text: "",
+    options: { type: "Pages", source: "" },
+    files: [file],
+  });
+  assert.equal(payload.options.type, "Pages");
+  assert.deepEqual(payload.files, [
+    { name: "Meeting.pages", mime: "application/vnd.apple.pages", size: 4, data_base64: "UEsDBA==" },
+  ]);
+
+  const page = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  assert.match(page, /<option>Pages<\/option>/);
+  const accept = page.match(/id="file"[^>]*accept="([^"]*)"/);
+  assert.ok(accept, "file input has an accept attribute");
+  for (const token of [".pages", "application/vnd.apple.pages", "application/x-iwork-pages-sffpages", "application/octet-stream", "audio/*"]) {
+    assert.ok(accept[1].split(",").includes(token), token);
+  }
+  assert.match(page, /Pages \(\.pages\)/);
 });
 
 test("a queued item keeps file bytes and pasted text after it is stored", async () => {

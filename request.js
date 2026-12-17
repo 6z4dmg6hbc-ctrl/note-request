@@ -7,7 +7,7 @@
 export const STORAGE_KEY = "note-taker-request:v1";
 
 export const OPTIONS = {
-  type: ["Auto-detect", "Audio", "Video", "Text", "PDF", "Image", "Handwritten", "Email"],
+  type: ["Auto-detect", "Audio", "Video", "Text", "PDF", "Pages", "Image", "Handwritten", "Email"],
   language: ["Auto-detect", "English", "Russian", "Mixed English and Russian"],
   transcript: ["Clean", "Verbatim", "None"],
   timestamps: ["None", "Every speaker turn", "Every 5 minutes"],
