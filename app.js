@@ -8,9 +8,9 @@ import {
   FALLBACK_PROMPT,
   buildNotePayload,
   buildPingPayload,
-  bytesToBase64,
   classifyHttpResult,
   classifySendError,
+  clearFileDraft,
   createJob,
   createRecentSend,
   fallbackChoice,
@@ -18,42 +18,42 @@ import {
   deleteRecent,
   deliveryPlan,
   estimatedPayloadBytes,
+  fileHasBytes,
   flushQueue,
+  hasSendableContent,
   listOutbox,
   listRecent,
+  pastedText,
   payloadByteLength,
+  putFileDraft,
   putOutboxJob,
   putRecent,
   queueCount,
+  readFileDraft,
   resolveJob,
   settingsComplete,
+  snapshotFile,
 } from "./delivery.js";
 import {
   DEFAULTS,
-  SHOW_REQUEST_KEY,
   STORAGE_KEY,
   buildRequest,
   buildSharePayload,
   mergeState,
   persistedSlice,
   resolveShareCall,
-  showRequestPreference,
 } from "./request.js";
 
 const form = document.querySelector("#form");
-const preview = document.querySelector("#preview");
+const pasteInput = document.querySelector("#paste-text");
+const emptyNote = document.querySelector("#empty-note");
 const statusEl = document.querySelector("#status");
 const fileInput = document.querySelector("#file");
 const fileName = document.querySelector("#file-name");
 const clearFileButton = document.querySelector("#clear-file");
 const folderField = document.querySelector("#apple-folder-field");
-const shareButton = document.querySelector("#share");
-const copyButton = document.querySelector("#copy");
-const resetButton = document.querySelector("#reset");
 const processButton = document.querySelector("#process");
-const toggleRequestButton = document.querySelector("#toggle-request");
 const offlineNote = document.querySelector("#offline-note");
-const openNoteWrap = document.querySelector("#open-note-wrap");
 const installHint = document.querySelector("#install-hint");
 const dismissHintButton = document.querySelector("#dismiss-hint");
 const workspace = document.querySelector("#workspace");
@@ -83,7 +83,9 @@ const fallbackRetryButton = document.querySelector("#fallback-retry");
 const fallbackDeleteButton = document.querySelector("#fallback-delete");
 const fallbackCloseButton = document.querySelector("#fallback-close");
 
-const FILE_EMPTY = "No file selected. Included when you Process or Share.";
+const FILE_EMPTY = "No file selected.";
+const PASTE_KEY = "note-taker-request:paste";
+const EMPTY_SEND = "Add a file or paste some text.";
 const HINT_KEY = "note-taker-request:install-hint";
 const SHARE_TITLE = "Note Taker Request";
 const SENT = "Sent. Results will appear in your Note Taker chat.";
@@ -93,9 +95,12 @@ const NEED_SETTINGS = "Add a processing URL and key to send from the app.";
 const TOO_BIG = "This is over 20 MB, so it can’t be sent from the app. Use Share instead.";
 const REJECTED_SIZE = "The processing service rejected this for size. Use Share instead.";
 
-/** @type {File[]} */
+/** @type {{ name: string, mime: string, size: number, data_base64: string }[]} */
 let selectedFiles = [];
-let copyTimer = 0;
+let fileGeneration = 0;
+let fileRead = Promise.resolve();
+let readingFiles = false;
+let fileReadError = "";
 let busy = false;
 /** @type {{ id: string, live?: boolean, payload: { request_text: string, files?: object[] } } | null} */
 let activeFallback = null;
@@ -124,9 +129,18 @@ function updateFolder() {
   folderField.hidden = !show;
 }
 
+function formatSize(size) {
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${Math.max(1, Math.round(size / 1024))} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function updateFileLabel() {
   if (selectedFiles.length) {
-    fileName.textContent = selectedFiles.map((file) => file.name).join(", ");
+    fileName.textContent = selectedFiles.map((file) => `${file.name} (${formatSize(file.size)})`).join(", ");
+    clearFileButton.hidden = false;
+  } else if (fileReadError) {
+    fileName.textContent = fileReadError;
     clearFileButton.hidden = false;
   } else {
     fileName.textContent = FILE_EMPTY;
@@ -134,34 +148,36 @@ function updateFileLabel() {
   }
 }
 
-function applyShowRequest(show) {
-  preview.hidden = !show;
-  toggleRequestButton.textContent = show ? "Hide request" : "Show request";
-  toggleRequestButton.setAttribute("aria-expanded", show ? "true" : "false");
+function updateSubmitEnabled() {
+  const ready = !busy && !readingFiles && !fileReadError && hasSendableContent({ text: pasteInput.value, files: selectedFiles });
+  processButton.disabled = !ready;
+  emptyNote.hidden = busy || readingFiles || ready;
 }
 
-function loadShowRequest() {
+function growPaste() {
+  pasteInput.style.height = "auto";
+  const next = Math.min(pasteInput.scrollHeight, Math.round(window.innerHeight * 0.4));
+  pasteInput.style.height = `${Math.max(next, 88)}px`;
+}
+
+function loadPaste() {
   try {
-    return localStorage.getItem(SHOW_REQUEST_KEY);
+    return localStorage.getItem(PASTE_KEY) || "";
   } catch {
-    return null;
+    return "";
   }
 }
 
-function persistShowRequest(show) {
+function persistPaste() {
   try {
-    localStorage.setItem(SHOW_REQUEST_KEY, show ? "1" : "0");
+    localStorage.setItem(PASTE_KEY, pasteInput.value);
   } catch {
-    // The panel still toggles for this visit.
+    // The text stays in the field for this visit.
   }
 }
 
 function updateOfflineNote() {
   offlineNote.hidden = navigator.onLine;
-}
-
-function showOpenNote(show) {
-  openNoteWrap.hidden = !show;
 }
 
 function isIos() {
@@ -183,14 +199,6 @@ function loadHintDismissed() {
   }
 }
 
-function render() {
-  const next = buildRequest(readState());
-  if (preview.textContent === next) return;
-  const scroll = preview.scrollTop;
-  preview.textContent = next;
-  preview.scrollTop = scroll;
-}
-
 function setStatus(message) {
   statusEl.textContent = message;
 }
@@ -209,14 +217,6 @@ function loadSaved() {
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
-  }
-}
-
-function clearSaved() {
-  try {
-    localStorage.removeItem(STORAGE_KEY);
-  } catch {
-    // Ignore storage failures and still reset the form.
   }
 }
 
@@ -244,21 +244,6 @@ async function copyText(text) {
   }
 }
 
-function showCopied(message = "Copied to clipboard.") {
-  copyButton.textContent = "Copied";
-  setStatus(message);
-  window.clearTimeout(copyTimer);
-  copyTimer = window.setTimeout(() => {
-    copyButton.textContent = "Copy";
-  }, 2000);
-}
-
-async function onCopy() {
-  const ok = await copyText(preview.textContent);
-  if (ok) showCopied();
-  else setStatus("Couldn’t copy. Select the request and copy it manually.");
-}
-
 function shareStatus(call, hadFiles) {
   if (call.files && call.files.length) {
     const names = call.files.map((file) => file.name).join(", ");
@@ -270,7 +255,7 @@ function shareStatus(call, hadFiles) {
   return "Shared.";
 }
 
-async function shareRequest({ text = preview.textContent, files = selectedFiles, copyOnFailure = true } = {}) {
+async function shareRequest({ text = "", files = [], copyOnFailure = true } = {}) {
   const payload = buildSharePayload({ title: SHARE_TITLE, text, files });
   if (typeof navigator.share !== "function") {
     return {
@@ -300,16 +285,25 @@ async function shareRequest({ text = preview.textContent, files = selectedFiles,
   }
 }
 
+function outboundText(payload) {
+  const request = (payload && payload.request_text) || "";
+  const text = (payload && payload.text) || "";
+  if (request && text) return `${request}\n${text}\n`;
+  return request || text;
+}
+
 function fallbackFiles() {
   if (!activeFallback) return [];
-  if (activeFallback.live) return selectedFiles;
+  if (activeFallback.live) return filesFromPayload({ files: selectedFiles });
   return filesFromPayload(activeFallback.payload);
 }
 
 function fallbackText() {
   if (!activeFallback) return "";
-  if (activeFallback.live) return preview.textContent;
-  return activeFallback.payload.request_text || "";
+  if (activeFallback.live) {
+    return outboundText({ request_text: buildRequest(readState()), text: pastedText(pasteInput.value) });
+  }
+  return outboundText(activeFallback.payload);
 }
 
 async function finishFallback(choice) {
@@ -421,22 +415,6 @@ async function openQueuedFallback() {
   }
 }
 
-async function onShare() {
-  const result = await shareRequest();
-  if (result.cancelled) return;
-  if (result.ok) {
-    setStatus(shareStatus(result.call, result.hadFiles));
-    return;
-  }
-  if (result.reason === "failed") {
-    if (result.copied) showCopied("Couldn’t open the share sheet. Copied the request instead.");
-    else setStatus("Couldn’t share the request.");
-    return;
-  }
-  if (result.copied) showCopied("Sharing isn’t available in this browser. Copied the request instead.");
-  else setStatus("Sharing isn’t available in this browser.");
-}
-
 function currentSettings() {
   return {
     url: processingUrl.value.trim(),
@@ -499,15 +477,28 @@ function closeSettings() {
 
 function clearAttachments() {
   selectedFiles = [];
+  fileReadError = "";
+  fileGeneration += 1;
   fileInput.value = "";
+  pasteInput.value = "";
+  growPaste();
+  try {
+    localStorage.removeItem(PASTE_KEY);
+  } catch {
+    // The field is already cleared.
+  }
+  clearFileDraft().catch(() => {
+    // The in-memory copy is already gone.
+  });
   updateFileLabel();
+  updateSubmitEnabled();
 }
 
 function setBusy(active) {
   busy = active;
-  processButton.disabled = active;
-  processButton.textContent = active ? "Sending…" : "Process";
+  processButton.textContent = active ? "Sending…" : "Submit";
   processButton.setAttribute("aria-busy", active ? "true" : "false");
+  updateSubmitEnabled();
 }
 
 function renderBadge(count) {
@@ -524,34 +515,81 @@ async function refreshBadge() {
   }
 }
 
-async function fileParts(files) {
-  const parts = [];
-  for (const file of files) {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    parts.push({
-      name: file.name,
-      mime: file.type || "application/octet-stream",
-      size: file.size,
-      data_base64: bytesToBase64(bytes),
-    });
-  }
-  return parts;
+async function onFilesChosen() {
+  const list = fileInput.files ? [...fileInput.files] : [];
+  // A later empty change is how iOS drops a file that was already chosen. Ignore it.
+  if (!list.length) return;
+  const generation = ++fileGeneration;
+  readingFiles = true;
+  fileReadError = "";
+  setStatus("Reading the file…");
+  updateSubmitEnabled();
+  const pending = (async () => {
+    try {
+      const snapshots = [];
+      for (const file of list) snapshots.push(await snapshotFile(file));
+      if (generation !== fileGeneration) return;
+      selectedFiles = snapshots.filter(fileHasBytes);
+      fileReadError = selectedFiles.length === snapshots.length ? "" : "Couldn't read that file. Choose it again.";
+      if (fileReadError) setStatus(fileReadError);
+      else if (statusEl.textContent === "Reading the file…") setStatus("");
+      updateFileLabel();
+      try {
+        await putFileDraft(selectedFiles);
+      } catch {
+        // The bytes are still in memory for this visit.
+      }
+    } catch (error) {
+      if (generation !== fileGeneration) return;
+      selectedFiles = [];
+      fileReadError = (error && error.message) || "Couldn't read that file. Choose it again.";
+      setStatus(fileReadError);
+      updateFileLabel();
+    } finally {
+      if (generation === fileGeneration) {
+        readingFiles = false;
+        updateSubmitEnabled();
+        try {
+          fileInput.value = "";
+        } catch {
+          // Some browsers keep the picker value. The snapshot no longer depends on it.
+        }
+      }
+    }
+  })();
+  fileRead = pending;
+  await pending;
 }
 
 async function buildCurrentNotePayload() {
-  const options = readState();
-  const requestText = buildRequest(options);
-  if (estimatedPayloadBytes({ requestText, options, files: selectedFiles }) > MAX_PAYLOAD_BYTES) {
-    return { tooLarge: true };
+  await draftLoad;
+  let pending = fileRead;
+  await pending;
+  while (pending !== fileRead) {
+    pending = fileRead;
+    await pending;
   }
+  const options = readState();
+  const text = pastedText(pasteInput.value);
+  const files = selectedFiles.filter(fileHasBytes);
+  if (fileReadError || !hasSendableContent({ text, files })) {
+    return { empty: true };
+  }
+  const requestText = buildRequest(options);
   const payload = buildNotePayload({
     appVersion: APP_VERSION,
     createdAt: new Date().toISOString(),
     requestText,
+    text,
     options,
-    files: await fileParts(selectedFiles),
+    files,
   });
-  if (payloadByteLength(payload) > MAX_PAYLOAD_BYTES) return { tooLarge: true };
+  if (
+    estimatedPayloadBytes({ requestText, text, options, files }) > MAX_PAYLOAD_BYTES ||
+    payloadByteLength(payload) > MAX_PAYLOAD_BYTES
+  ) {
+    return { tooLarge: true, payload };
+  }
   return { payload };
 }
 
@@ -665,7 +703,8 @@ async function renderRecent() {
     card.className = "card recent-card";
     const name = document.createElement("p");
     const files = entry.payload && entry.payload.files ? entry.payload.files : [];
-    name.textContent = files.length ? files.map((file) => file.name).join(", ") : "Request";
+    const pasted = entry.payload && entry.payload.text ? entry.payload.text.trim() : "";
+    name.textContent = files.length ? files.map((file) => file.name).join(", ") : pasted.slice(0, 80) || "Request";
     const when = document.createElement("p");
     when.className = "hint";
     when.textContent = new Date(entry.sentAt).toLocaleString();
@@ -858,13 +897,17 @@ async function onProcess() {
   setStatus("Sending…");
   try {
     const built = await buildCurrentNotePayload();
+    if (built.empty) {
+      setStatus(fileReadError || EMPTY_SEND);
+      return;
+    }
     if (built.tooLarge) {
       setStatus(TOO_BIG);
       showFallback({
         id: "live",
         live: true,
         attempts: 1,
-        payload: { request_text: buildRequest(readState()), files: [] },
+        payload: built.payload,
       });
       return;
     }
@@ -898,7 +941,6 @@ async function onProcess() {
       }
       if (outcome === "unconfirmed") {
         clearAttachments();
-        showOpenNote(false);
         await noteUnconfirmed(built.payload);
         return;
       }
@@ -908,7 +950,6 @@ async function onProcess() {
     const classified = classifyHttpResult(response);
     if (classified.outcome === "sent" || classified.outcome === "unconfirmed") {
       clearAttachments();
-      showOpenNote(false);
       if (classified.outcome === "unconfirmed") await noteUnconfirmed(built.payload);
       else setStatus(SENT);
       return;
@@ -957,57 +998,44 @@ async function onTestConnection() {
   }
 }
 
-function onReset() {
-  clearSaved();
-  selectedFiles = [];
-  fileInput.value = "";
-  writeState(DEFAULTS);
-  updateFileLabel();
-  updateFolder();
-  render();
-  copyButton.textContent = "Copy";
-  showOpenNote(false);
-  setStatus("Reset to defaults.");
-}
-
 form.addEventListener("submit", (event) => event.preventDefault());
 
 form.addEventListener("input", () => {
   updateFolder();
-  render();
   remember();
-  if (statusEl.textContent) setStatus("");
+  if (statusEl.textContent && statusEl.textContent !== "Reading the file…") setStatus("");
+  updateSubmitEnabled();
 });
 
 form.addEventListener("change", () => {
   updateFolder();
-  render();
   remember();
 });
 
+pasteInput.addEventListener("input", () => {
+  persistPaste();
+  growPaste();
+  updateSubmitEnabled();
+});
+
 fileInput.addEventListener("change", () => {
-  selectedFiles = fileInput.files ? [...fileInput.files] : [];
-  updateFileLabel();
+  onFilesChosen();
 });
 
 clearFileButton.addEventListener("click", () => {
+  const previousError = fileReadError;
   selectedFiles = [];
+  fileReadError = "";
+  fileGeneration += 1;
   fileInput.value = "";
+  putFileDraft([]).catch(() => {
+    // The field is already clear.
+  });
   updateFileLabel();
+  updateSubmitEnabled();
+  if (statusEl.textContent === "Reading the file…" || statusEl.textContent === previousError) setStatus("");
 });
 
-toggleRequestButton.addEventListener("click", () => {
-  const show = preview.hidden;
-  applyShowRequest(show);
-  persistShowRequest(show);
-});
-
-shareButton.addEventListener("click", () => {
-  onShare();
-});
-copyButton.addEventListener("click", () => {
-  onCopy();
-});
 processButton.addEventListener("click", () => {
   onProcess();
 });
@@ -1048,7 +1076,6 @@ processingUrl.addEventListener("input", persistSettings);
 processingKey.addEventListener("input", persistSettings);
 processingUrl.addEventListener("change", persistSettings);
 processingKey.addEventListener("change", persistSettings);
-resetButton.addEventListener("click", onReset);
 dismissHintButton.addEventListener("click", () => {
   installHint.hidden = true;
   try {
@@ -1063,12 +1090,23 @@ window.addEventListener("online", () => {
 });
 window.addEventListener("offline", updateOfflineNote);
 
+pasteInput.value = loadPaste();
+growPaste();
 writeState(mergeState(loadSaved()));
 updateFolder();
 updateFileLabel();
-render();
-applyShowRequest(showRequestPreference(loadShowRequest()));
+updateSubmitEnabled();
 updateOfflineNote();
+const draftLoad = readFileDraft()
+  .then((files) => {
+    if (selectedFiles.length || readingFiles || !files.length) return;
+    selectedFiles = files;
+    updateFileLabel();
+    updateSubmitEnabled();
+  })
+  .catch(() => {
+    // A failed draft read still leaves paste text and a new file pick working.
+  });
 loadSettings();
 installHint.hidden = !(isIos() && !isStandalone() && !loadHintDismissed());
 refreshBadge().then(() => flushOutbox());

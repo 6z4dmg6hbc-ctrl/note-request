@@ -96,16 +96,23 @@ test("service worker precaches the files the page needs", () => {
   for (const line of assetLines) {
     assert.equal(line.startsWith("./"), true, line);
   }
-  assert.match(sw, /CACHE_VERSION = "note-taker-request-v5"/);
+  assert.match(sw, /CACHE_VERSION = "note-taker-request-v6"/);
   assert.match(sw, /if \(request\.method !== "GET"\) return;/);
   assert.doesNotMatch(sw, /cache\.put/);
   assert.equal(manifest.display, "standalone");
   const anchors = [...html.matchAll(/<a\b[^>]*>/g)].map((match) => match[0]);
-  assert.ok(anchors.some((tag) => tag.includes("grokbot://")));
   for (const tag of anchors) {
     assert.match(tag, /target="_blank"/);
     assert.doesNotMatch(tag, /target="_self"/);
   }
+  assert.match(app, /grokbot:\/\/app\/v1\/agent/);
+  assert.match(app, /link\.target = "_blank"/);
+  assert.match(html, /Paste text/);
+  assert.match(html, />Submit</);
+  assert.doesNotMatch(html, /Show request/);
+  assert.doesNotMatch(html, /id="preview"/);
+  assert.doesNotMatch(html, /id="share"/);
+  assert.doesNotMatch(html, /id="copy"/);
   assert.match(html, /For the app window: Share › Add to Home Screen/);
   assert.match(sw, /skipWaiting/);
   assert.match(sw, /caches\.delete/);

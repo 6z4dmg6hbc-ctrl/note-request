@@ -25,13 +25,27 @@ export function settingsComplete(url, key) {
   return Boolean(normalizeProcessingUrl(url) && String(key ?? "").trim());
 }
 
-/**
- * @param {{ name: string, mime?: string, type?: string, size: number, data_base64: string }[]} files
- */
+/** Trim pasted notes. Whitespace alone is not content. */
+export function pastedText(value) {
+  return String(value ?? "").replace(/\r\n/g, "\n").trim();
+}
+
+/** A file counts only after its bytes are in the JSON body. */
+export function fileHasBytes(file) {
+  return Boolean(file && typeof file.data_base64 === "string" && file.data_base64.length > 0);
+}
+
+/** Submit is allowed for pasted text, a readable file, or both. */
+export function hasSendableContent({ text, files } = {}) {
+  if (pastedText(text)) return true;
+  return (files || []).some(fileHasBytes);
+}
+
 export function buildNotePayload({
   appVersion = APP_VERSION,
   createdAt,
   requestText,
+  text,
   options,
   files,
 } = {}) {
@@ -40,8 +54,9 @@ export function buildNotePayload({
     app_version: appVersion,
     created_at: createdAt,
     request_text: requestText ?? "",
+    text: pastedText(text),
     options: options ?? {},
-    files: (files || []).map((file) => ({
+    files: (files || []).filter(fileHasBytes).map((file) => ({
       name: file.name,
       mime: file.mime || file.type || "application/octet-stream",
       size: file.size,
@@ -59,9 +74,10 @@ export function payloadByteLength(payload) {
 }
 
 /** Rough size before file bytes are encoded, so a huge attachment is refused first. */
-export function estimatedPayloadBytes({ requestText, options, files } = {}) {
+export function estimatedPayloadBytes({ requestText, text, options, files } = {}) {
   let bytes = 256;
   bytes += new TextEncoder().encode(requestText || "").length;
+  bytes += new TextEncoder().encode(pastedText(text)).length;
   bytes += new TextEncoder().encode(JSON.stringify(options || {})).length;
   for (const file of files || []) {
     bytes += Math.ceil((file.size || 0) / 3) * 4;
@@ -95,6 +111,48 @@ export function bytesToBase64(bytes) {
     binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
   }
   return btoa(binary);
+}
+
+/**
+ * Copy a picked file into plain data before Submit.
+ * iOS can drop the picker blob, or fire a later empty change, before a deferred read.
+ */
+export async function snapshotFile(file) {
+  const name = (file && file.name) || "attachment";
+  const mime = (file && (file.mime || file.type)) || "application/octet-stream";
+  if (file && typeof file.data_base64 === "string" && file.data_base64) {
+    const decoded = base64ToBytes(file.data_base64);
+    return { name, mime, size: decoded.length, data_base64: file.data_base64 };
+  }
+  const declared = file && Number(file.size);
+  const bytes = await readBlobBytes(file);
+  if (!bytes || ((Number.isFinite(declared) ? declared : bytes.length) > 0 && bytes.length === 0)) {
+    const error = new Error(`Couldn't read ${name}. Choose it again.`);
+    error.name = "ReadError";
+    throw error;
+  }
+  if (bytes.length === 0) {
+    const error = new Error(`${name} is empty.`);
+    error.name = "ReadError";
+    throw error;
+  }
+  return { name, mime, size: bytes.length, data_base64: bytesToBase64(bytes) };
+}
+
+async function readBlobBytes(file) {
+  if (file && typeof file.arrayBuffer === "function") {
+    return new Uint8Array(await file.arrayBuffer());
+  }
+  if (file && typeof FileReader !== "undefined") {
+    const buffer = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error || new Error("Couldn't read that file."));
+      reader.readAsArrayBuffer(file);
+    });
+    return new Uint8Array(buffer);
+  }
+  return null;
 }
 
 export function base64ToBytes(value) {
@@ -229,14 +287,17 @@ export async function flushQueue(jobs, { online, hasSettings, send, fromUser = f
 const DB_NAME = "note-taker-request";
 const DB_STORE = "outbox";
 const RECENT_STORE = "recent";
+const DRAFT_STORE = "draft";
+const DRAFT_KEY = "current";
 
 function openOutbox() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 2);
+    const request = indexedDB.open(DB_NAME, 3);
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(DB_STORE)) db.createObjectStore(DB_STORE, { keyPath: "id" });
       if (!db.objectStoreNames.contains(RECENT_STORE)) db.createObjectStore(RECENT_STORE, { keyPath: "id" });
+      if (!db.objectStoreNames.contains(DRAFT_STORE)) db.createObjectStore(DRAFT_STORE, { keyPath: "id" });
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
@@ -297,5 +358,30 @@ export async function deleteRecent(id) {
   const db = await openOutbox();
   const tx = db.transaction(RECENT_STORE, "readwrite");
   tx.objectStore(RECENT_STORE).delete(id);
+  await transactionDone(tx);
+}
+
+/** File bytes for the open draft. Paste text stays in localStorage; this survives a reload. */
+export async function putFileDraft(files) {
+  const db = await openOutbox();
+  const tx = db.transaction(DRAFT_STORE, "readwrite");
+  tx.objectStore(DRAFT_STORE).put({
+    id: DRAFT_KEY,
+    files: (files || []).filter(fileHasBytes),
+    savedAt: Date.now(),
+  });
+  await transactionDone(tx);
+}
+
+export async function readFileDraft() {
+  const db = await openOutbox();
+  const row = await requestResult(db.transaction(DRAFT_STORE, "readonly").objectStore(DRAFT_STORE).get(DRAFT_KEY));
+  return row && Array.isArray(row.files) ? row.files.filter(fileHasBytes) : [];
+}
+
+export async function clearFileDraft() {
+  const db = await openOutbox();
+  const tx = db.transaction(DRAFT_STORE, "readwrite");
+  tx.objectStore(DRAFT_STORE).delete(DRAFT_KEY);
   await transactionDone(tx);
 }

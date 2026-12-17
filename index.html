@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
   <meta name="color-scheme" content="light dark">
-  <meta name="description" content="Build a plain-text request for your AI note-taking assistant. Works offline. Nothing is sent until you process it.">
+  <meta name="description" content="Send a file or pasted text to your AI note-taking assistant. Works offline. Nothing is sent until you submit.">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -23,7 +23,7 @@
       <img class="mark" src="./icons/icon-192.png" alt="" width="40" height="40">
       <div class="masthead-text">
         <h1>Note Taker Request</h1>
-        <p class="lede">Build the request, then send it to your assistant.</p>
+        <p class="lede">Attach a file or paste text, then submit.</p>
       </div>
       <button type="button" id="open-queue" class="queue-button" hidden aria-label="Queued requests">
         <span id="queue-badge" class="badge"></span>
@@ -79,6 +79,10 @@
           <legend>Input</legend>
           <div class="card">
             <label class="field">
+              <span>Paste text</span>
+              <textarea id="paste-text" rows="3" placeholder="Paste a transcript or notes"></textarea>
+            </label>
+            <label class="field">
               <span>Source file name or link</span>
               <input type="text" name="source" placeholder="Leave blank if you attach the file" enterkeyhint="done">
             </label>
@@ -91,7 +95,7 @@
                 </label>
                 <button type="button" id="clear-file" hidden>Remove</button>
               </div>
-              <p id="file-name" class="hint">No file selected. Included when you Process or Share.</p>
+              <p id="file-name" class="hint">No file selected.</p>
             </div>
             <label class="field">
               <span>Type</span>
@@ -275,26 +279,13 @@
         <p class="footnote">Add to Home Screen in Safari to open this with no network. Your choices stay on this device.</p>
       </form>
 
-      <aside class="dock" aria-labelledby="preview-heading">
-        <div class="dock-head">
-          <h2 id="preview-heading">Request</h2>
-          <button type="button" class="text-toggle" id="toggle-request" aria-expanded="false" aria-controls="preview">Show request</button>
-        </div>
-        <pre id="preview" hidden></pre>
-        <p id="offline-note" class="offline-note" hidden>You're offline. Process will queue the job and send it when you're back online.</p>
+      <div class="dock">
+        <p id="offline-note" class="offline-note" hidden>You're offline. Submit will queue the job and send it when you're back online.</p>
         <p id="status" class="status" role="status"></p>
         <button type="button" id="recent-hint" class="recent-hint" hidden>No result in a few minutes? Open Recent sends.</button>
-        <button type="button" class="primary process" id="process">Process</button>
-        <div class="action-row">
-          <button type="button" class="secondary" id="share">Share instead</button>
-          <button type="button" class="secondary" id="copy">Copy</button>
-        </div>
-        <button type="button" class="quiet" id="reset">Reset to defaults</button>
-        <div id="open-note-wrap" class="open-note" hidden>
-          <p>If that didn’t hand this to Note Taker, try the link. It may not open on every device.</p>
-          <a id="open-note" href="grokbot://app/v1/agent?id=6f28739d-0089-440b-ba52-aba8bb0b2785" target="_blank" rel="noopener noreferrer">Open Note Taker</a>
-        </div>
-      </aside>
+        <p id="empty-note" class="hint">Add a file or paste some text.</p>
+        <button type="button" class="primary submit" id="process" disabled>Submit</button>
+      </div>
     </div>
     <div id="fallback" class="sheet" hidden>
       <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="fallback-title">

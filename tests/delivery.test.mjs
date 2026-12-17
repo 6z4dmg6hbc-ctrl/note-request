@@ -14,6 +14,10 @@ import {
   bytesToBase64,
   classifyHttpResult,
   classifySendError,
+  fileHasBytes,
+  hasSendableContent,
+  pastedText,
+  snapshotFile,
   RECENT_TTL_MS,
   createJob,
   createRecentSend,
@@ -42,6 +46,7 @@ test("note payload carries the request, options, and file bytes only", () => {
   assert.equal(payload.app_version, APP_VERSION);
   assert.equal(payload.created_at, "2026-12-16T15:00:00.000Z");
   assert.equal(payload.request_text, "NOTE TAKER REQUEST\n");
+  assert.equal(payload.text, "");
   assert.deepEqual(payload.options, { format: "Apple Note", speakerLabels: true });
   assert.deepEqual(payload.files, [
     { name: "standup.m4a", mime: "audio/mp4", size: 4, data_base64: "YQ==" },
@@ -49,6 +54,77 @@ test("note payload carries the request, options, and file bytes only", () => {
   assert.equal("url" in payload, false);
   assert.equal("key" in payload, false);
   assert.equal(JSON.stringify(payload).includes("Bearer"), false);
+});
+
+test("text-only, file, and empty payloads", async () => {
+  const textOnly = buildNotePayload({
+    createdAt: "2026-12-17T13:54:00.000Z",
+    requestText: "NOTE TAKER REQUEST\n",
+    text: "  Speaker 1: hello\r\nSpeaker 2: ok  ",
+    options: { source: "" },
+    files: [],
+  });
+  assert.equal(textOnly.text, "Speaker 1: hello\nSpeaker 2: ok");
+  assert.deepEqual(textOnly.files, []);
+  assert.equal(hasSendableContent({ text: textOnly.text, files: textOnly.files }), true);
+
+  const file = await snapshotFile(new File([Uint8Array.from([104, 105])], "clip.m4a", { type: "audio/mp4" }));
+  assert.equal(file.data_base64, "aGk=");
+  assert.equal(file.size, 2);
+  assert.equal(file.mime, "audio/mp4");
+  const withFile = buildNotePayload({
+    createdAt: "2026-12-17T13:54:00.000Z",
+    requestText: "NOTE TAKER REQUEST\n",
+    text: "",
+    options: { source: "" },
+    files: [file],
+  });
+  assert.equal(withFile.text, "");
+  assert.deepEqual(withFile.files, [{ name: "clip.m4a", mime: "audio/mp4", size: 2, data_base64: "aGk=" }]);
+  assert.equal(hasSendableContent({ text: "", files: withFile.files }), true);
+
+  assert.equal(pastedText(" \n\t "), "");
+  assert.equal(hasSendableContent({ text: "   ", files: [] }), false);
+  assert.equal(hasSendableContent({ text: "", files: [{ name: "empty.txt", size: 0, data_base64: "" }] }), false);
+  assert.equal(fileHasBytes({ data_base64: "" }), false);
+  await assert.rejects(
+    () => snapshotFile({ name: "clip.m4a", type: "audio/mp4", size: 120, arrayBuffer: async () => new ArrayBuffer(0) }),
+    /Couldn't read clip\.m4a/,
+  );
+
+  const page = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  assert.match(page, /id="process"[^>]*disabled>Submit</);
+  assert.match(page, /Add a file or paste some text\./);
+  assert.match(app, /hasSendableContent/);
+  assert.match(app, /if \(!list\.length\) return/);
+});
+
+test("a queued item keeps file bytes and pasted text after it is stored", async () => {
+  const payload = buildNotePayload({
+    createdAt: "2026-12-17T13:54:00.000Z",
+    requestText: "NOTE TAKER REQUEST\n",
+    text: "the transcript",
+    options: { source: "" },
+    files: [{ name: "clip.m4a", mime: "audio/mp4", size: 2, data_base64: "aGk=" }],
+  });
+  const job = JSON.parse(JSON.stringify(createJob(payload, "2026-12-17T13:54:00.000Z-a")));
+  assert.equal(job.payload.files[0].data_base64, "aGk=");
+  assert.equal(job.payload.text, "the transcript");
+  let sent = null;
+  const flushed = await flushQueue([job], {
+    online: true,
+    hasSettings: true,
+    send: async (item) => {
+      sent = item.payload;
+      return { ok: true, status: 200, type: "cors" };
+    },
+  });
+  assert.equal(flushed.jobs.length, 0);
+  assert.equal(sent.files[0].data_base64, "aGk=");
+  assert.equal(sent.files[0].name, "clip.m4a");
+  assert.equal(sent.text, "the transcript");
+  assert.equal(JSON.stringify(sent).includes("aGk="), true);
 });
 
 test("connection test body is a ping", () => {
